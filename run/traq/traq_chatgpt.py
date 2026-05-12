@@ -22,11 +22,30 @@ import multiprocessing
 from multiprocessing import Value
 
 def write_list(a_list, file_name):
+    """
+    Sauvegarde une liste dans un fichier binaire en utilisant pickle.
+
+    Entrées:
+    - a_list (list): La liste à sauvegarder.
+    - file_name (str): Le chemin du fichier où la liste sera sauvegardée.
+
+    Sorties:
+    - None: La fonction affiche un message de confirmation à la fin.
+    """
     # store list in binary file so 'wb' mode
     with open(file_name, 'wb') as fp:
         pickle.dump(a_list, fp)
         print('Done writing list into a binary file')
 def read_list(file_name):
+    """
+    Charge une liste depuis un fichier binaire en utilisant pickle.
+
+    Entrées:
+    - file_name (str): Le chemin du fichier binaire contenant la liste.
+
+    Sorties:
+    - list: La liste chargée depuis le fichier.
+    """
     # for reading also binary mode is important
     with open(file_name, 'rb') as fp:
         n_list = pickle.load(fp)
@@ -35,7 +54,48 @@ def read_list(file_name):
 scorer = rouge_scorer.RougeScorer(["rouge1", "rouge2", "rougeL"],
                                         use_stemmer=True)
 
-def read_chatgpt_results(task, dir='../collected_data'):
+def read_chatgpt_results(task, dir=None):
+    """
+    Charge divers résultats liés à ChatGPT depuis des fichiers sérialisés pour une tâche donnée.
+
+    Entrées:
+    - task (str): Le nom de la tâche (par ex., 'nq', 'squad1', 'trivia', 'bio').
+    - dir (str): Le chemin du répertoire où se trouvent les fichiers. Par défaut '../../collected_data'.
+
+    Sorties:
+    - tuple: Un tuple contenant les données chargées suivantes:
+        - retrieved_scores: Liste des scores de récupération.
+        - retrieved_true_scores: Liste des scores vrais de récupération.
+        - queries: Liste des requêtes.
+        - answers: Liste des réponses.
+        - chatgpt_true_scores: Liste des scores vrais de ChatGPT.
+        - chatgpt_answers: Liste des réponses de ChatGPT.
+        - chatgpt_passages: Liste des passages de ChatGPT.
+        - chatgpt_semantics: Liste des sémantiques de ChatGPT.
+        - chatgpt_occurances: Liste des occurrences de ChatGPT.
+        - chatgpt_semantic_ids: Liste des identifiants sémantiques de ChatGPT.
+        - chatgpt_probs: Liste des probabilités de ChatGPT.
+        - retrieved_scores_unc: Liste des scores de récupération incertains.
+        - retrieved_true_scores_unc: Liste des scores vrais de récupération incertains.
+        - queries_unc: Liste des requêtes incertaines.
+        - answers_unc: Liste des réponses incertaines.
+        - passages_unc: Liste des passages incertains.
+        - chatgpt_true_scores_unc: Liste des scores vrais de ChatGPT incertains.
+        - chatgpt_answers_unc: Liste des réponses de ChatGPT incertaines.
+        - chatgpt_occurances_unc: Liste des occurrences de ChatGPT incertaines.
+        - chatgpt_semantic_ids_unc: Liste des identifiants sémantiques de ChatGPT incertains.
+        - chatgpt_probs_unc: Liste des probabilités de ChatGPT incertaines.
+    """
+    if dir is None:
+        dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', 'collected_data'))    
+        """
+        Niveau 3 (où est le script)     : TRAQ\run\traq\ ← traq_chatgpt.py
+        Niveau 2 (après 1er ..)         : TRAQ\run\
+        Niveau 1 (après 2e ..)          : TRAQ\ ← collected_data est ici (même niveau que run)
+        Destination finale              : TRAQ\collected_data\
+            
+        """
+
     retrieved_scores = read_list(os.path.join(dir, f'chatgpt_retrieved_scores_{task}.p'))
     retrieved_true_scores = read_list(os.path.join(dir, f'chatgpt_retrieved_true_scores_{task}.p'))
     queries = read_list(os.path.join(dir, f'chatgpt_queries_{task}.p'))
@@ -68,7 +128,18 @@ def read_chatgpt_results(task, dir='../collected_data'):
 def coverage(
         retrieved_true_scores_list, opensource_true_scores_list,
         retrieved_thr, qa_thr):
+    """
+    Calcule la couverture basée sur les scores vrais de récupération et de QA par rapport aux seuils.
 
+    Entrées:
+    - retrieved_true_scores_list (list): Liste des scores vrais pour les éléments récupérés.
+    - opensource_true_scores_list (list): Liste des scores vrais pour QA (probablement ChatGPT).
+    - retrieved_thr (float): Seuil pour les scores de récupération.
+    - qa_thr (float): Seuil pour les scores de QA.
+
+    Sorties:
+    - list: Une liste de valeurs booléennes indiquant si chaque élément dépasse les deux seuils.
+    """
     includes = []
     for idx, (retrieved_true_score, opensource_true_score) in enumerate(zip(retrieved_true_scores_list, opensource_true_scores_list)):
 #         if idx > 20:
@@ -80,13 +151,110 @@ def coverage(
     return includes
 
 
+def _evaluate_worker(i, test_retrieved_scores_list, test_answers_list,
+                     test_chatgpt_semantic_ids_list, test_chatgpt_probs_list,
+                     retrieved_thr, chatgpt_qa_thr, scorer, cluster,
+                     shared_includes, shared_semantic_counts, vanilla=False):
+    """
+    Fonction worker pour l'évaluation multiprocessing des données de test.
+
+    Entrées:
+    - i (int): Index du worker/processus.
+    - test_retrieved_scores_list (list): Liste des scores de récupération pour les chunks de données de test.
+    - test_answers_list (list): Liste des réponses pour les chunks de données de test.
+    - test_chatgpt_semantic_ids_list (list): Liste des identifiants sémantiques de ChatGPT pour les chunks de données de test.
+    - test_chatgpt_probs_list (list): Liste des probabilités de ChatGPT pour les chunks de données de test.
+    - retrieved_thr (float): Seuil pour les scores de récupération.
+    - chatgpt_qa_thr (float): Seuil pour les scores de QA de ChatGPT.
+    - scorer (RougeScorer): Objet scorer pour l'évaluation des réponses.
+    - cluster (bool): Si True, effectue le clustering sur les sémantiques.
+    - shared_includes (Value): Valeur partagée pour accumuler le comptage des inclusions.
+    - shared_semantic_counts (Value): Valeur partagée pour accumuler le comptage des sémantiques.
+    - vanilla (bool, optionnel): Si True, utilise l'évaluation vanilla sans seuils. Par défaut False.
+
+    Sorties:
+    - None: Met à jour les valeurs partagées avec les inclusions et comptages sémantiques calculés.
+    """
+    includes = []
+    semantics_total = []
+    semantic_counts = []
+    for idx, (retrieved_scores_tmp, answers_tmp, \
+            chatgpt_semantic_ids_tmp, chatgpt_probs_tmp) \
+        in tqdm(enumerate(zip(
+            test_retrieved_scores_list[i], test_answers_list[i], \
+            test_chatgpt_semantic_ids_list[i], test_chatgpt_probs_list[i])), total=len(test_retrieved_scores_list[i])):
+
+        include = False
+        retrieved_count = 0
+        semantics = []
+
+        include = False
+        retrieved_count = 0
+        semantics = []
+        for retrieved_score, semantic_set_ids, probs in zip(retrieved_scores_tmp, chatgpt_semantic_ids_tmp, chatgpt_probs_tmp):
+            if retrieved_score < retrieved_thr:
+                continue
+            else:
+                retrieved_count += 1
+                for predicted_answer in semantic_set_ids.keys():
+                    concept_id = semantic_set_ids[predicted_answer]
+                    prob = probs[concept_id]
+                    if prob >= chatgpt_qa_thr:
+                        semantics.append(predicted_answer)
+
+                        if include is False:
+                            for answer_tmp in answers_tmp:
+                                scores = scorer.score(answer_tmp,
+                                                      predicted_answer)
+                                scores = scores['rouge1'][2]
+                                if scores >= 0.3:
+                                    include = True
+                                    break
+            if vanilla:
+                break
+        if cluster:
+            semantic_set_ids, semantic_probs, item_occurance = \
+                        utils.clustering(semantics, "", scorer=scorer)
+            semantic_counts.append(len(semantic_probs.keys()))
+        else:
+            semantic_counts.append(len(semantics))
+        semantics_total.append(semantic_set_ids)
+#         answer_counts.append(retrieved_count)
+        includes.append(include)
+    shared_includes.value += np.sum(includes)
+    shared_semantic_counts.value += np.sum(semantic_counts)
+
+
 def evaluate(
         test_retrieved_scores,
         test_queries, test_answers, test_chatgpt_answers, 
         test_chatgpt_semantic_ids, test_chatgpt_probs,
         retrieved_thr, chatgpt_qa_thr, scorer,
         cluster=True, kernel=40, verbose=True, sample=True):
-    
+    """
+    Évalue les données de test en utilisant le multiprocessing pour calculer la couverture et les comptages sémantiques.
+
+    Entrées:
+    - test_retrieved_scores (list): Scores de récupération pour les données de test.
+    - test_queries (list): Requêtes de test.
+    - test_answers (list): Réponses de vérité terrain pour les données de test.
+    - test_chatgpt_answers (list): Réponses de ChatGPT pour les données de test.
+    - test_chatgpt_semantic_ids (list): Identifiants sémantiques de ChatGPT pour les données de test.
+    - test_chatgpt_probs (list): Probabilités de ChatGPT pour les données de test.
+    - retrieved_thr (float): Seuil pour les scores de récupération.
+    - chatgpt_qa_thr (float): Seuil pour les scores de QA de ChatGPT.
+    - scorer (RougeScorer): Scorer pour l'évaluation des réponses.
+    - cluster (bool, optionnel): Si True, agrège les sémantiques. Par défaut True.
+    - kernel (int, optionnel): Nombre de processus à utiliser. Par défaut 40.
+    - verbose (bool, optionnel): Si True, affiche une sortie détaillée. Par défaut True.
+    - sample (bool, optionnel): Si True, échantillonne les données. Par défaut True.
+
+    Sorties:
+    - tuple: (coverage_rate, average_answer_count, average_semantic_count)
+        - coverage_rate (float): Proportion des éléments de test qui remplissent les critères.
+        - average_answer_count (float): Toujours 0.0 dans cette implémentation.
+        - average_semantic_count (float): Nombre moyen d'éléments sémantiques par élément de test.
+    """
     length = len(test_retrieved_scores)
     lens = np.linspace(0, length, kernel+1)
     test_retrieved_scores_list = [test_retrieved_scores[int(lens[i]):int(lens[i+1])] for i in range(kernel)]
@@ -94,60 +262,17 @@ def evaluate(
     test_chatgpt_probs_list = [test_chatgpt_probs[int(lens[i]):int(lens[i+1])] for i in range(kernel)]
     test_answers_list = [test_answers[int(lens[i]):int(lens[i+1])] for i in range(kernel)]
     
-    def run(i, shared_includes, shared_semantic_counts):
-        includes = []
-        semantics_total = []
-        coverages = []
-        semantic_counts = []
-        for idx, (retrieved_scores_tmp, answers_tmp,\
-                chatgpt_semantic_ids_tmp, chatgpt_probs_tmp) \
-            in tqdm(enumerate(zip(
-                test_retrieved_scores_list[i], test_answers_list[i], \
-                test_chatgpt_semantic_ids_list[i], test_chatgpt_probs_list[i])), total=len(test_retrieved_scores_list[i])):
-
-            include = False
-            retrieved_count = 0
-            semantics = []
-            for retrieved_score, semantic_set_ids, probs in zip(retrieved_scores_tmp, chatgpt_semantic_ids_tmp, chatgpt_probs_tmp):
-                    if retrieved_score < retrieved_thr:
-                        continue
-                    else:
-                        retrieved_count += 1
-                        for predicted_answer in semantic_set_ids.keys():
-                            concept_id = semantic_set_ids[predicted_answer]
-                            prob = probs[concept_id]
-                            if prob >= chatgpt_qa_thr:
-                                semantics.append(predicted_answer)
-
-                                # TODO: check if the semantic is consistent with true answer
-                                if include is False:
-                                    for answer_tmp in answers_tmp:
-                                        scores = scorer.score(answer_tmp,
-                                                              predicted_answer)
-                                        scores = scores['rouge1'][2]
-                                        if scores >= 0.3:
-                                            include = True
-                                            break
-                                        # if sample:
-                                        #     break
-            if cluster:
-                semantic_set_ids, semantic_probs, item_occurance = \
-                            utils.clustering(semantics, "", scorer=scorer)
-                semantic_counts.append(len(semantic_probs.keys()))
-            else:
-                semantic_counts.append(len(semantics))
-            semantics_total.append(semantic_set_ids)
-    #         answer_counts.append(retrieved_count)
-            includes.append(include)
-        shared_includes.value += np.sum(includes)
-        shared_semantic_counts.value += np.sum(semantic_counts)
-    
     processes = []
     shared_includes = Value('f', 0.0)
     shared_semantic_counts = Value('f', 0.0)
 
     for i in range(0, kernel):
-        p = multiprocessing.Process(target=run, args=(i, shared_includes, shared_semantic_counts))
+        p = multiprocessing.Process(
+            target=_evaluate_worker,
+            args=(i, test_retrieved_scores_list, test_answers_list,
+                  test_chatgpt_semantic_ids_list, test_chatgpt_probs_list,
+                  retrieved_thr, chatgpt_qa_thr, scorer, cluster,
+                  shared_includes, shared_semantic_counts, False))
         processes.append(p)
         p.start()
 
@@ -161,7 +286,28 @@ def evaluate_vanila(
         test_queries, test_answers, test_chatgpt_answers, 
         test_chatgpt_semantic_ids, test_chatgpt_probs, scorer,
         cluster=True, kernel=40, verbose=True, sample=True):
-    
+    """
+    Évalue les données de test en mode vanilla (sans seuils) en utilisant le multiprocessing.
+
+    Entrées:
+    - test_retrieved_scores (list): Scores de récupération pour les données de test.
+    - test_queries (list): Requêtes de test.
+    - test_answers (list): Réponses de vérité terrain pour les données de test.
+    - test_chatgpt_answers (list): Réponses de ChatGPT pour les données de test.
+    - test_chatgpt_semantic_ids (list): Identifiants sémantiques de ChatGPT pour les données de test.
+    - test_chatgpt_probs (list): Probabilités de ChatGPT pour les données de test.
+    - scorer (RougeScorer): Scorer pour l'évaluation des réponses.
+    - cluster (bool, optionnel): Si True, agrège les sémantiques. Par défaut True.
+    - kernel (int, optionnel): Nombre de processus à utiliser. Par défaut 40.
+    - verbose (bool, optionnel): Si True, affiche une sortie détaillée. Par défaut True.
+    - sample (bool, optionnel): Si True, échantillonne les données. Par défaut True.
+
+    Sorties:
+    - tuple: (coverage_rate, average_answer_count, average_semantic_count)
+        - coverage_rate (float): Proportion des éléments de test qui remplissent les critères (inclut tous en mode vanilla).
+        - average_answer_count (float): Toujours 0.0 dans cette implémentation.
+        - average_semantic_count (float): Nombre moyen d'éléments sémantiques par élément de test.
+    """
     length = len(test_retrieved_scores)
     lens = np.linspace(0, length, kernel+1)
     test_retrieved_scores_list = [test_retrieved_scores[int(lens[i]):int(lens[i+1])] for i in range(kernel)]
@@ -169,54 +315,17 @@ def evaluate_vanila(
     test_chatgpt_probs_list = [test_chatgpt_probs[int(lens[i]):int(lens[i+1])] for i in range(kernel)]
     test_answers_list = [test_answers[int(lens[i]):int(lens[i+1])] for i in range(kernel)]
     
-    def run(i, shared_includes, shared_semantic_counts):
-        includes = []
-        semantics_total = []
-        coverages = []
-        semantic_counts = []
-        for idx, (retrieved_scores_tmp, answers_tmp,\
-                chatgpt_semantic_ids_tmp, chatgpt_probs_tmp) \
-            in tqdm(enumerate(zip(
-                test_retrieved_scores_list[i], test_answers_list[i], \
-                test_chatgpt_semantic_ids_list[i], test_chatgpt_probs_list[i])), total=len(test_retrieved_scores_list[i])):
-
-            include = False
-            retrieved_count = 0
-            semantics = []
-            for retrieved_score, semantic_set_ids, probs in zip(retrieved_scores_tmp, chatgpt_semantic_ids_tmp, chatgpt_probs_tmp):
-                retrieved_count += 1
-                for predicted_answer in semantic_set_ids.keys():
-                    concept_id = semantic_set_ids[predicted_answer]
-                    prob = probs[concept_id]
-                    semantics.append(predicted_answer)
-                    if include is False:
-                        for answer_tmp in answers_tmp:
-                            scores = scorer.score(answer_tmp,
-                                                  predicted_answer)
-                            scores = scores['rouge1'][2]
-                            if scores >= 0.3:
-                                include = True
-                            # if sample:
-                            #     break
-                break
-            if cluster:
-                semantic_set_ids, semantic_probs, item_occurance = \
-                            utils.clustering(semantics, "", scorer=scorer)
-                semantic_counts.append(len(semantic_probs.keys()))
-            else:
-                semantic_counts.append(len(semantics))
-            semantics_total.append(semantic_set_ids)
-    #         answer_counts.append(retrieved_count)
-            includes.append(include)
-        shared_includes.value += np.sum(includes)
-        shared_semantic_counts.value += np.sum(semantic_counts)
-    
     processes = []
     shared_includes = Value('f', 0.0)
     shared_semantic_counts = Value('f', 0.0)
 
     for i in range(0, kernel):
-        p = multiprocessing.Process(target=run, args=(i, shared_includes, shared_semantic_counts))
+        p = multiprocessing.Process(
+            target=_evaluate_worker,
+            args=(i, test_retrieved_scores_list, test_answers_list,
+                  test_chatgpt_semantic_ids_list, test_chatgpt_probs_list,
+                  0.0, 0.0, scorer, cluster,
+                  shared_includes, shared_semantic_counts, True))
         processes.append(p)
         p.start()
 
@@ -229,6 +338,15 @@ w1 = Real(name='w1', low=0.0, high=1.0)
 w2 = Real(name='w2', low=0.0, high=1.0)
 
 def softmax(vec):
+    """
+    Calcule la softmax d'un vecteur.
+
+    Entrées:
+    - vec (array-like): Vecteur d'entrée.
+
+    Sorties:
+    - ndarray: Probabilités softmax du vecteur d'entrée.
+    """
     nom = np.exp(vec - np.mean(vec))
     return nom / np.sum(nom)
 
@@ -246,6 +364,16 @@ dimensions = [w1, w2]
 
 @use_named_args(dimensions=dimensions)
 def objective(w1, w2):
+    """
+    Fonction objectif pour l'optimisation, calcule le comptage moyen sémantique pour la méthode TRAC.
+
+    Entrées:
+    - w1 (float): Paramètre de poids 1.
+    - w2 (float): Paramètre de poids 2.
+
+    Sorties:
+    - float: Comptage moyen sémantique (à minimiser).
+    """
     weights = softmax(np.array([w1, w2])).reshape(-1, 1)
     alpha_retrieve = alpha * weights[0]
     alpha_qa = alpha * weights[1]
@@ -266,6 +394,16 @@ def objective(w1, w2):
 
 @use_named_args(dimensions=dimensions)
 def objective_pac(w1, w2):
+    """
+    Fonction objectif pour l'optimisation PAC, calcule le comptage moyen sémantique pour la méthode PAC-TRAC.
+
+    Entrées:
+    - w1 (float): Paramètre de poids 1.
+    - w2 (float): Paramètre de poids 2.
+
+    Sorties:
+    - float: Comptage moyen sémantique (à minimiser).
+    """
     weights = softmax(np.array([w1, w2])).reshape(-1, 1)
     alpha_retrieve = alpha * weights[0]
     alpha_qa = alpha * weights[1]
@@ -295,6 +433,8 @@ if __name__ == '__main__':
     parser.add_argument('--semantic', type=bool, default=False)
     parser.add_argument('--seed', type=int, default=42)
     parser.add_argument('--fewshot', action='store_true')
+    parser.add_argument('--max_samples', type=int, default=0,
+                        help='Limit number of records to use (0 means no limit)')
     args = parser.parse_args()
 
     np.random.seed(args.seed)
@@ -333,6 +473,33 @@ if __name__ == '__main__':
     else:
         retrieved_scores, retrieved_true_scores, queries, answers, chatgpt_true_scores, chatgpt_answers, chatgpt_passages, chatgpt_semantics, chatgpt_occurances, chatgpt_semantic_ids, chatgpt_probs, retrieved_scores_unc, retrieved_true_scores_unc, queries_unc, answers_unc, passages_unc, chatgpt_true_scores_unc, chatgpt_answers_unc, chatgpt_occurances_unc, chatgpt_semantic_ids_unc, chatgpt_probs_unc = \
             read_chatgpt_results(task)
+
+    if args.max_samples > 0:
+        max_samples = min(args.max_samples, len(retrieved_scores))
+        def limit(data):
+            return data[:max_samples]
+
+        retrieved_scores = limit(retrieved_scores)
+        retrieved_true_scores = limit(retrieved_true_scores)
+        queries = limit(queries)
+        answers = limit(answers)
+        chatgpt_true_scores = limit(chatgpt_true_scores)
+        chatgpt_answers = limit(chatgpt_answers)
+        chatgpt_passages = limit(chatgpt_passages)
+        chatgpt_semantics = limit(chatgpt_semantics)
+        chatgpt_occurances = limit(chatgpt_occurances)
+        chatgpt_semantic_ids = limit(chatgpt_semantic_ids)
+        chatgpt_probs = limit(chatgpt_probs)
+        retrieved_scores_unc = limit(retrieved_scores_unc)
+        retrieved_true_scores_unc = limit(retrieved_true_scores_unc)
+        queries_unc = limit(queries_unc)
+        answers_unc = limit(answers_unc)
+        passages_unc = limit(passages_unc)
+        chatgpt_true_scores_unc = limit(chatgpt_true_scores_unc)
+        chatgpt_answers_unc = limit(chatgpt_answers_unc)
+        chatgpt_occurances_unc = limit(chatgpt_occurances_unc)
+        chatgpt_semantic_ids_unc = limit(chatgpt_semantic_ids_unc)
+        chatgpt_probs_unc = limit(chatgpt_probs_unc)
 
     if task == 'bio':
         task='bio'

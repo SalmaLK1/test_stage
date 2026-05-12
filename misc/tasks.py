@@ -26,7 +26,9 @@ class RQA_dpr:
         self.query_data, self.validated_data, self.elements = self.load_dataset()
 
     def load_dataset(self) -> None:
-        with open(f"../data/biencoder-{self.task}-dev.json", "r") as fin:
+        root = Path(__file__).resolve().parent.parent
+        data_path = root / 'data' / 'data' / f'biencoder-{self.task}-dev.json'
+        with open(data_path, "r") as fin:
             nq_dpr = json.load(fin)
 
         elements = []
@@ -59,5 +61,8 @@ class bio_dpr:
         return data
 
     def load_dataset(self) -> None:
-        bio_dpr = json.load(open("../data/bio_fact.json", "r"))
+        root = Path(__file__).resolve().parent.parent
+        bio_path = root / 'data' / 'bio_fact.json'
+        with open(bio_path, "r") as fp:
+            bio_dpr = json.load(fp)
         return bio_dpr['questions'], bio_dpr['contexts'], bio_dpr['answers']

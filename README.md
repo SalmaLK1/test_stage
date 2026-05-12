@@ -28,8 +28,8 @@ python trac_opensource.py --task $TASK --seed $SEED --alpha $ALPHA
 
 # Analysis evaluation results
 ```
-cd trac/analysis
-# analysis results using chatgpt
+cd traanalysis
+# analysis results uc/sing chatgpt
 python analysis.py --task chatgpt
 # analysis results using llama-2
 python analysis.py --task opensource

@@ -20,7 +20,7 @@ do
     do
         for SEED in 15 25 35 45 55 60 65 70 75 80 85 90 95 100
         do
-            python trac_chatgpt.py \
+            python traq_chatgpt.py \
                 --task $TASK \
                 --seed $SEED \
                 --alpha $ALPHA

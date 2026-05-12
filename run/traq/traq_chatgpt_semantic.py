@@ -64,6 +64,28 @@ def coverage(
         retrieved_true_scores_list, opensource_true_scores_list,
         retrieved_thr, qa_thr):
 
+    chatgpt_occurances = traq_chatgpt.read_list(os.path.join(dir, f'chatgpt_occurances_{task}.p'))
+    chatgpt_semantic_ids = traq_chatgpt.read_list(os.path.join(dir, f'chatgpt_semantic_ids_{task}.p'))
+    chatgpt_probs = traq_chatgpt.read_list(os.path.join(dir, f'chatgpt_probs_{task}.p'))
+    feasibilities = traq_chatgpt.read_list(os.path.join(dir, f'chatgpt_feasibilities_{task}.p'))
+
+    retrieved_scores_unc = traq_chatgpt.read_list(os.path.join(dir, f'chatgpt_retrieved_scores_unc_{task}.p'))
+    retrieved_true_scores_unc = traq_chatgpt.read_list(os.path.join(dir, f'chatgpt_retrieved_true_scores_unc_{task}.p'))
+    queries_unc = traq_chatgpt.read_list(os.path.join(dir, f'chatgpt_queries_unc_{task}.p'))
+    answers_unc = traq_chatgpt.read_list(os.path.join(dir, f'chatgpt_answers_unc_{task}.p'))
+    passages_unc = traq_chatgpt.read_list(os.path.join(dir, f'chatgpt_passages_unc_{task}.p'))
+    chatgpt_true_scores_unc = traq_chatgpt.read_list(os.path.join(dir, f'chatgpt_true_scores_unc_{task}.p'))
+    chatgpt_answers_unc = traq_chatgpt.read_list(os.path.join(dir, f'chatgpt_answers_unc_{task}.p'))
+    chatgpt_occurances_unc = traq_chatgpt.read_list(os.path.join(dir, f'chatgpt_occurances_unc_{task}.p'))
+    chatgpt_semantic_ids_unc = traq_chatgpt.read_list(os.path.join(dir, f'chatgpt_semantic_ids_unc_{task}.p'))
+    chatgpt_probs_unc = traq_chatgpt.read_list(os.path.join(dir, f'chatgpt_probs_unc_{task}.p'))
+
+    return feasibilities, retrieved_scores, retrieved_true_scores, queries, answers, chatgpt_true_scores, chatgpt_answers, chatgpt_passages, chatgpt_semantics, chatgpt_occurances, chatgpt_semantic_ids, chatgpt_probs, retrieved_scores_unc, retrieved_true_scores_unc, queries_unc, answers_unc, passages_unc, chatgpt_true_scores_unc, chatgpt_answers_unc, chatgpt_occurances_unc, chatgpt_semantic_ids_unc, chatgpt_probs_unc
+
+def coverage(
+        retrieved_true_scores_list, opensource_true_scores_list,
+        retrieved_thr, qa_thr):
+
     includes = []
     for idx, (retrieved_true_score, opensource_true_score) in enumerate(zip(retrieved_true_scores_list, opensource_true_scores_list)):
 #         if idx > 20:
