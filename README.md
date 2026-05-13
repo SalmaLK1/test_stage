@@ -1,39 +1,70 @@
-# Overview
-This is the project for trustworthy retrieval augmented chatbot (TRAQ). The organization of the project is:
+## TRAQ — Trustworthy Retrieval-Augmented Chatbot
 
-- Folder *run*: implementations for TRAQ and other baselines
-- Folder *data*: original datasets 
-- Folder *collected_data*: collected data including original prompts and generated responses from LLMs
-- Folder *collected_results*: evalutation results using different methods, including TRAC, TRAC-P, Bonf, Bonf-P
-- Folder *collected_plots*: plots reported in our submission
-- Folder *finetuned_models*: weights for finetuned models used in our submission
-- File *requirements.txt*: list important packages and corresponding versions
+Ce dépôt contient le code et les scripts utilisés pour expérimenter des
+méthodes de QA (question-answering) basées sur la récupération d'informations
+et la génération (par ex. ChatGPT, Llama-2). Le projet vise à mesurer et
+garantir la « couverture » des réponses via des méthodes statistiques (TRAC,
+PAC, Bonferroni, etc.).
 
-Please download corresponding folders (except *collected results*) from this link: [TRAQ](https://drive.google.com/drive/folders/1irO2-Fu-cpaDhOLEnpc7_-bOgdk0zvu3?usp=drive_link); and unzip to the root folder.
+Organisation principale
+- `run/` : implémentations des méthodes (collecte, évaluation, scripts d'expérimentation)
+- `data/` : jeux de données bruts (non inclus par défaut)
+- `collected_data/` : résultats collectés (prompts, réponses générées, scores)
+- `collected_results/` : résultats d'évaluation (TRAC, Bonferroni, PAC, ...)
+- `collected_plots/` : graphiques et figures utilisés dans les analyses
+- `finetuned_models/` : poids des modèles entraînés (optionnel, volumineux)
+- `requirements.txt` : dépendances Python recommandées
 
-# Evaluate different methods
+Pré-requis
+- Python 3.8+ (idéalement dans un environnement virtuel)
+- Installer les dépendances :
+
+```bash
+python -m venv venv
+venv\Scripts\activate    # Windows
+pip install -r requirements.txt
 ```
-cd trac
-# evaluate methods using chatgpt
+
+Remarque : les dossiers `data/` et `collected_data/` contiennent souvent
+des fichiers volumineux (FAISS indexes, dumps). Ils ne sont pas inclus dans
+le dépôt distant ; récupère-les depuis l'archive de données fournie si
+nécessaire. ici : [TRAQ](https://drive.google.com/drive/folders/1irO2-Fu-cpaDhOLEnpc7_-bOgdk0zvu3?usp=drive_link)
+
+Exemples d'utilisation
+
+1) Lancer une collecte / exécution (ChatGPT) :
+
+```bash
+cd run
+python collect_chatgpt.py --task nq
+```
+
+2) Évaluer des méthodes (exemples fournis) :
+
+```bash
+# Évaluer avec ChatGPT
 ./bash/evaluate_chatgpt.bash
-# evaluate methods using llama-2
+
+# Évaluer avec un modèle open-source (ex: Llama-2)
 ./bash/evaluate_opensource.bash
-# evaluate methods using few-shot prompt 
-./bash/evaluate_chatgpt_semantic.bash
-# evaluate method using a specific configuration using chatgpt
-python trac_chatgpt.py --task $TASK --seed $SEED --alpha $ALPHA
-# evaluate method using a specific configuration using llama-2
-python trac_opensource.py --task $TASK --seed $SEED --alpha $ALPHA
+
+# Lancer une évaluation fine via le script principal
+python run/traq/traq_chatgpt.py --task nq --alpha 0.1 --seed 42
 ```
 
-# Analysis evaluation results
-```
-cd traanalysis
-# analysis results uc/sing chatgpt
+Analyse des résultats
+
+```bash
+cd run/traq
 python analysis.py --task chatgpt
-# analysis results using llama-2
-python analysis.py --task opensource
 ```
 
-# collect data
-Run jupyter notebooks in folder *trac/collect*
+---
+
+Fichier clefs à consulter
+- `run/collect/collect_chatgpt.py` : pipeline de collecte et sauvegarde des
+	fichiers `.p` utilisés par les scripts d'évaluation.
+- `run/traq/traq_chatgpt.py` : script d'évaluation principal (seuils, TRAC,
+	PAC, optimisation bayésienne pour les poids).
+
+
