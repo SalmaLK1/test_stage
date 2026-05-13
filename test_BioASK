@@ -1,0 +1,6 @@
+import pickle
+
+with open(r"C:\Users\slakehal\TRAQ\collected_data\retrieved_true_scores_nq.p", "rb") as f:
+    data = pickle.load(f)
+
+print(data)
