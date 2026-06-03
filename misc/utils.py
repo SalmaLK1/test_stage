@@ -617,21 +617,29 @@ def split(scores, indices):
     return [score for idx, score in enumerate(scores) if idx in indices]
 
 def compute_threshold(scores, alpha, portion=0.5, shuffle=True):
-    # scores_tmp = []
-    # for score in scores:
-    #     scores_tmp.extend(score)
-    # scores = scores_tmp
-    
-    # if shuffle:
-    #     random.shuffle(scores)
-    # cal = scores[:int(len(scores)*portion)]
-    # test = scores[int(len(scores)*(1-portion)):]
-    
-    thr_most_relevant = np.quantile(scores, alpha, interpolation='lower')
-    # print(f"Most relevant threshold: {thr_most_relevant}")
-    # test = np.array(test)
-    # coverage_most_relevant = np.mean(test >= thr_most_relevant)
-    # print(f"Most relevant coverage: {coverage_most_relevant}")
+
+    # ✅ Vérification alpha
+    if alpha is None:
+        raise ValueError("alpha est None → vérifier objective_pac")
+
+    if not (0 <= alpha <= 1):
+        raise ValueError(f"alpha hors intervalle [0,1]: {alpha}")
+
+    # ✅ Vérification scores
+    if scores is None:
+        raise ValueError("scores est None")
+
+    if len(scores) == 0:
+        raise ValueError("scores est vide")
+
+    # ✅ Suppression valeurs invalides
+    scores = [s for s in scores if s is not None]
+
+    if len(scores) == 0:
+        raise ValueError("scores ne contient que des None")
+
+    # ✅ Calcul du seuil
+    thr_most_relevant = np.quantile(scores, alpha)
 
     return thr_most_relevant
 

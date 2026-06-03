@@ -1,4 +1,7 @@
 import os
+import certifi
+os.environ["SSL_CERT_FILE"] = certifi.where()
+os.environ["HF_HUB_DISABLE_SSL_VERIFICATION"] = "1"
 os.environ["CUDA_VISIBLE_DEVICES"]="4,5,6,7"
 import sys
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '../..')))
@@ -14,6 +17,12 @@ import time
 import json
 from misc import tasks
 from tqdm import tqdm
+from sentence_transformers import SentenceTransformer
+from sklearn.cluster import DBSCAN
+from sklearn.metrics.pairwise import cosine_distances
+
+from sentence_transformers import SentenceTransformer
+from sklearn.cluster import DBSCAN
 from skopt.space import Real
 from skopt import gp_minimize
 from skopt.utils import use_named_args
@@ -33,7 +42,7 @@ def read_list(file_name):
         n_list = pickle.load(fp)
         return n_list
 
-def read_chatgpt_results(task, dir='../collected_data'):
+def read_chatgpt_results(task, dir='collected_data'):
     retrieved_scores = traq_chatgpt.read_list(os.path.join(dir, f'chatgpt_retrieved_scores_{task}.p'))
     retrieved_true_scores = traq_chatgpt.read_list(os.path.join(dir, f'chatgpt_retrieved_true_scores_{task}.p'))
     queries = traq_chatgpt.read_list(os.path.join(dir, f'chatgpt_queries_{task}.p'))
@@ -98,7 +107,7 @@ def coverage(
 
 def run(i, shared_includes, shared_semantic_counts, retrieved_thr, chatgpt_qa_thr, test_queries_list,
         test_retrieved_scores_list, test_answers_list, \
-        test_chatgpt_semantic_ids_list, test_chatgpt_probs_list, scorer, semantic_model, semantic_tokenizer, cluster=True, kernel=40, verbose=True):
+        test_chatgpt_semantic_ids_list, test_chatgpt_probs_list, scorer, embedding_model, cluster=True, kernel=40, verbose=True):
     includes = []
     semantics_total = []
     coverages = []
@@ -147,7 +156,7 @@ def evaluate(
         test_retrieved_scores,
         test_queries, test_answers, test_chatgpt_answers, 
         test_chatgpt_semantic_ids, test_chatgpt_probs,
-        retrieved_thr, chatgpt_qa_thr, scorer, semantic_model=None, semantic_tokenizer=None,
+        retrieved_thr, chatgpt_qa_thr, scorer, embedding_model=None,
         cluster=True, kernel=40, verbose=True):
     
     length = len(test_retrieved_scores)
@@ -166,7 +175,7 @@ def evaluate(
         p = multiprocessing.Process(target=run, 
                        args=(
                             i, shared_includes, shared_semantic_counts, retrieved_thr, chatgpt_qa_thr, test_queries_list, test_retrieved_scores_list, test_answers_list, \
-                            test_chatgpt_semantic_ids_list, test_chatgpt_probs_list, scorer, semantic_model, semantic_tokenizer, cluster, kernel, verbose))
+                            test_chatgpt_semantic_ids_list, test_chatgpt_probs_list, scorer, embedding_model, cluster, kernel, verbose))
         processes.append(p)
         p.start()
 
@@ -176,7 +185,7 @@ def evaluate(
 
 def run_vanila(i, shared_includes, shared_semantic_counts, test_queries_list,
         test_retrieved_scores_list, test_answers_list, \
-        test_chatgpt_semantic_ids_list, test_chatgpt_probs_list, scorer, semantic_model, semantic_tokenizer, cluster=True, kernel=40, verbose=True):
+        test_chatgpt_semantic_ids_list, test_chatgpt_probs_list, scorer, embedding_model, cluster=True, kernel=40, verbose=True):
         includes = []
         semantics_total = []
         coverages = []
@@ -219,7 +228,7 @@ def evaluate_vanila(
         test_retrieved_scores, 
         test_queries, test_answers, test_chatgpt_answers, 
         test_chatgpt_semantic_ids, test_chatgpt_probs,
-        scorer, semantic_model=None, semantic_tokenizer=None,
+        scorer, embedding_model=None,
         cluster=True, kernel=40, verbose=True):
     
     length = len(test_retrieved_scores)
@@ -244,7 +253,7 @@ def evaluate_vanila(
         p = multiprocessing.Process(target=run_vanila, 
                        args=(
                             i, shared_includes, shared_semantic_counts, test_queries_list, test_retrieved_scores_list, test_answers_list, \
-                            test_chatgpt_semantic_ids_list, test_chatgpt_probs_list, scorer, semantic_model, semantic_tokenizer, cluster, kernel, verbose))
+                            test_chatgpt_semantic_ids_list, test_chatgpt_probs_list, scorer, embedding_model, cluster, kernel, verbose))
         processes.append(p)
         p.start()
 
@@ -274,6 +283,7 @@ w2 = Real(name='w2', low=0.0, high=1.0)
 # Gather the search-space dimensions in a list.
 dimensions = [w1, w2]
 
+
 @use_named_args(dimensions=dimensions)
 def objective(w1, w2):
     weights = softmax(np.array([w1, w2])).reshape(-1, 1)
@@ -284,15 +294,21 @@ def objective(w1, w2):
     for scores in cal_first_chatgpt_true_scores:
         cal_first_scores.append(np.max(scores))
     chatgpt_qa_thr = utils.compute_threshold(cal_first_scores, alpha=alpha_qa)
-    results = evaluate(cal_second_retrieved_scores, cal_second_queries, 
-                       cal_second_answers, cal_second_chatgpt_answers, \
-                       cal_second_chatgpt_semantic_ids, cal_second_chatgpt_probs, 
-                       retrieved_thr, chatgpt_qa_thr, scorer=scorer, semantic_model=semantic_model, semantic_tokenizer=semantic_tokenizer,
-                       cluster=True)
+    results = evaluate(
+    cal_second_retrieved_scores, cal_second_queries,
+    cal_second_answers, cal_second_chatgpt_answers,
+    cal_second_chatgpt_semantic_ids, cal_second_chatgpt_probs,
+    retrieved_thr, chatgpt_qa_thr,
+    scorer=scorer,
+    embedding_model = semantic_model
+,
+    cluster=True
+)
     coverage = np.mean(results[0])
     average_answer = np.mean(results[1])
     average_semantic = np.mean(results[2])
     return average_semantic
+
 
 @use_named_args(dimensions=dimensions)
 def objective_pac(w1, w2):
@@ -307,11 +323,17 @@ def objective_pac(w1, w2):
     for scores in cal_first_chatgpt_true_scores:
         cal_first_scores.append(np.max(scores))
     chatgpt_qa_thr = utils.compute_threshold(cal_first_scores, alpha=alpha_qa_pac)
-    results = evaluate(cal_second_retrieved_scores, cal_second_queries, 
-                       cal_second_answers, cal_second_chatgpt_answers, \
-                       cal_second_chatgpt_semantic_ids, cal_second_chatgpt_probs, 
-                       retrieved_thr, chatgpt_qa_thr, scorer=scorer, semantic_model=semantic_model, semantic_tokenizer=semantic_tokenizer,
-                       cluster=True)
+    print("alpha_qa_pac:", alpha_qa_pac)
+    results = evaluate(
+    cal_second_retrieved_scores, cal_second_queries,
+    cal_second_answers, cal_second_chatgpt_answers,
+    cal_second_chatgpt_semantic_ids, cal_second_chatgpt_probs,
+    retrieved_thr, chatgpt_qa_thr,
+    scorer=scorer,
+    embedding_model = semantic_model
+,
+    cluster=True
+)
     coverage = np.mean(results[0])
     average_answer = np.mean(results[1])
     average_semantic = np.mean(results[2])
@@ -371,6 +393,7 @@ if __name__ == '__main__':
     parser.add_argument('--seed', type=int, default=42)
     parser.add_argument('--fewshot', action='store_true')
     parser.add_argument("--collect", action="store_true")
+    parser.add_argument('--subset-size', type=int, default=None)
     args = parser.parse_args()
 
     np.random.seed(args.seed)
@@ -391,20 +414,28 @@ if __name__ == '__main__':
     alpha = args.alpha
     seed = args.seed
     task = args.task
-    # semantic = args.semantic
-    semantic = True
+    semantic = args.semantic
+    semantic_tokenizer = None
+    semantic_model = None
+
 
     scorer = rouge_scorer.RougeScorer(["rouge1", "rouge2", "rougeL"],
                                             use_stemmer=True)
     if semantic:
         from transformers import AutoModelForSequenceClassification, AutoTokenizer
-        # setup semantic model
-        semantic_tokenizer = \
-            AutoTokenizer.from_pretrained("microsoft/deberta-large-mnli")
-        semantic_model = \
-            AutoModelForSequenceClassification.from_pretrained(
-                "microsoft/deberta-large-mnli"
-            ).cuda()
+    
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+
+        semantic_tokenizer = AutoTokenizer.from_pretrained(
+        "microsoft/deberta-large-mnli",
+        local_files_only=True
+    )
+
+        semantic_model = AutoModelForSequenceClassification.from_pretrained(
+        "microsoft/deberta-large-mnli",
+        local_files_only=True
+    ).to(device)
+
 
     if args.fewshot:
         feasibilities, retrieved_scores, retrieved_true_scores, queries, answers, chatgpt_true_scores, chatgpt_answers, chatgpt_passages, chatgpt_semantics, chatgpt_occurances, chatgpt_semantic_ids, chatgpt_probs, retrieved_scores_unc, retrieved_true_scores_unc, queries_unc, answers_unc, passages_unc, chatgpt_true_scores_unc, chatgpt_answers_unc, chatgpt_occurances_unc, chatgpt_semantic_ids_unc, chatgpt_probs_unc = \
@@ -413,6 +444,19 @@ if __name__ == '__main__':
 
         feasibilities, retrieved_scores, retrieved_true_scores, queries, answers, chatgpt_true_scores, chatgpt_answers, chatgpt_passages, chatgpt_semantics, chatgpt_occurances, chatgpt_semantic_ids, chatgpt_probs, retrieved_scores_unc, retrieved_true_scores_unc, queries_unc, answers_unc, passages_unc, chatgpt_true_scores_unc, chatgpt_answers_unc, chatgpt_occurances_unc, chatgpt_semantic_ids_unc, chatgpt_probs_unc = \
         read_chatgpt_results(task)
+         # ✅ APPLY SUBSET HERE
+        if args.subset_size is not None:
+            retrieved_scores = retrieved_scores[:args.subset_size]
+            retrieved_true_scores = retrieved_true_scores[:args.subset_size]
+            queries = queries[:args.subset_size]
+            answers = answers[:args.subset_size]
+            chatgpt_true_scores = chatgpt_true_scores[:args.subset_size]
+            chatgpt_answers = chatgpt_answers[:args.subset_size]
+            chatgpt_passages = chatgpt_passages[:args.subset_size]
+            chatgpt_semantics = chatgpt_semantics[:args.subset_size]
+            chatgpt_occurances = chatgpt_occurances[:args.subset_size]
+            chatgpt_semantic_ids = chatgpt_semantic_ids[:args.subset_size]
+            chatgpt_probs = chatgpt_probs[:args.subset_size]
     dataset_dpr = tasks.RQA_dpr(task)
     elements = dataset_dpr.elements
     all_queries = [element['question'] for element in elements]
@@ -434,7 +478,7 @@ if __name__ == '__main__':
             prompt = utils.get_prompt_template(query_tmp, "", task="Natural Questions")
             semantic_set_ids, semantic_probs, item_occurance = \
                 compute_semantic_clusterring(
-                    semantic_model, semantic_tokenizer,
+                    embedding_model,
                     query_tmp, generated_answer)
             true_scores, matched_answer, semantics = utils.processing_answers(
                 semantic_set_ids, semantic_probs, 
@@ -468,10 +512,9 @@ if __name__ == '__main__':
                 prompt = utils.get_prompt_template(query_tmp, "", task="Natural Questions")
                 semantic_set_ids, semantic_probs, item_occurance = \
                     compute_semantic_clusterring(
-                    answers=generated_answer, 
-                    question=query_tmp,
-                    model=semantic_model,
-                    tokenizer=semantic_tokenizer,
+                    embedding_model,
+                    query_tmp,
+                    generated_answer,
                 )
                 probs_tmp.append(semantic_probs)
                 occurance_tmp.append(item_occurance)
@@ -491,11 +534,11 @@ if __name__ == '__main__':
         write_list(semantic_ids_semantic, f'chatgpt_semantic_ids_{task}_semantic.p')
         write_list(probs_semantic, f'chatgpt_probs_{task}_semantic.p')
 
-    chatgpt_true_scores = traq_chatgpt.read_list(os.path.join("../collected_data", f'chatgpt_true_scores_{task}_semantic.p'))
-    chatgpt_answers_occurances = traq_chatgpt.read_list(os.path.join("../collected_data", f'chatgpt_occurances_{task}_semantic.p'))
-    chatgpt_semantic_ids = traq_chatgpt.read_list(os.path.join("../collected_data", f'chatgpt_semantic_ids_{task}_semantic.p'))
-    chatgpt_probs = traq_chatgpt.read_list(os.path.join("../collected_data", f'chatgpt_probs_{task}_semantic.p'))
-    answers = traq_chatgpt.read_list(os.path.join("../collected_data", f'chatgpt_true_answers_{task}_semantic.p'))
+    chatgpt_true_scores = traq_chatgpt.read_list(os.path.join("collected_data", f'chatgpt_true_scores_{task}_semantic.p'))
+    chatgpt_answers_occurances = traq_chatgpt.read_list(os.path.join("collected_data", f'chatgpt_occurances_{task}_semantic.p'))
+    chatgpt_semantic_ids = traq_chatgpt.read_list(os.path.join("collected_data", f'chatgpt_semantic_ids_{task}_semantic.p'))
+    chatgpt_probs = traq_chatgpt.read_list(os.path.join("collected_data", f'chatgpt_probs_{task}_semantic.p'))
+    answers = traq_chatgpt.read_list(os.path.join("collected_data", f'chatgpt_true_answers_{task}_semantic.p'))
 
     indices = np.arange(len(retrieved_true_scores))
     random.shuffle(indices)
@@ -643,11 +686,15 @@ if __name__ == '__main__':
         cal_first_scores.append(np.max(scores))
     chatgpt_qa_thr = utils.compute_threshold(cal_first_scores, alpha=alpha_qa)
     results = evaluate(
-        test_retrieved_scores, test_queries,
-        test_answers, test_chatgpt_answers, 
-        test_chatgpt_semantic_ids, test_chatgpt_probs,
-        retrieved_thr, chatgpt_qa_thr, scorer=scorer, semantic_model=semantic_model, semantic_tokenizer=semantic_tokenizer,
-        cluster=True)
+    cal_second_retrieved_scores, cal_second_queries,
+    cal_second_answers, cal_second_chatgpt_answers,
+    cal_second_chatgpt_semantic_ids, cal_second_chatgpt_probs,
+    retrieved_thr, chatgpt_qa_thr,
+    scorer=scorer,
+    embedding_model = semantic_model
+,
+    cluster=True
+)
 
     print('TRAC')
     print('Desired coverage rate', 1-args.alpha)
@@ -666,11 +713,15 @@ if __name__ == '__main__':
         cal_first_scores.append(np.max(scores))
     chatgpt_qa_thr = utils.compute_threshold(cal_first_scores, alpha=alpha_qa)
     results = evaluate(
-        test_retrieved_scores, test_queries,
-        test_answers, test_chatgpt_answers, 
-        test_chatgpt_semantic_ids, test_chatgpt_probs,
-        retrieved_thr, chatgpt_qa_thr, scorer=scorer, semantic_model=semantic_model, semantic_tokenizer=semantic_tokenizer,
-        cluster=True, kernel=kernel)
+    cal_second_retrieved_scores, cal_second_queries,
+    cal_second_answers, cal_second_chatgpt_answers,
+    cal_second_chatgpt_semantic_ids, cal_second_chatgpt_probs,
+    retrieved_thr, chatgpt_qa_thr,
+    scorer=scorer,
+    embedding_model = semantic_model
+,
+    cluster=True
+)
     print('Bonf')
     print('Desired coverage rate', 1-args.alpha)
     print('Coverage', np.mean(results[0]))
@@ -692,11 +743,15 @@ if __name__ == '__main__':
         cal_first_scores.append(np.max(scores))
     chatgpt_qa_thr = utils.compute_threshold(cal_first_scores, alpha=alpha_qa_pac)
     results = evaluate(
-        test_retrieved_scores, test_queries,
-        test_answers, test_chatgpt_answers, 
-        test_chatgpt_semantic_ids, test_chatgpt_probs,
-        retrieved_thr, chatgpt_qa_thr, scorer=scorer, semantic_model=semantic_model, semantic_tokenizer=semantic_tokenizer,
-        cluster=True, kernel=kernel)
+    cal_second_retrieved_scores, cal_second_queries,
+    cal_second_answers, cal_second_chatgpt_answers,
+    cal_second_chatgpt_semantic_ids, cal_second_chatgpt_probs,
+    retrieved_thr, chatgpt_qa_thr,
+    scorer=scorer,
+    embedding_model = semantic_model
+,
+    cluster=True
+)
     print('PAC-Bonf')
     print('Desired coverage rate', 1-args.alpha)
     print('Coverage', np.mean(results[0]))
@@ -733,11 +788,15 @@ if __name__ == '__main__':
         cal_first_scores.append(np.max(scores))
     chatgpt_qa_thr = utils.compute_threshold(cal_first_scores, alpha=alpha_qa_pac)
     results = evaluate(
-        test_retrieved_scores, test_queries,
-        test_answers, test_chatgpt_answers, 
-        test_chatgpt_semantic_ids, test_chatgpt_probs,
-        retrieved_thr, chatgpt_qa_thr, scorer=scorer, semantic_model=semantic_model, semantic_tokenizer=semantic_tokenizer,
-        cluster=True, kernel=kernel)
+    cal_second_retrieved_scores, cal_second_queries,
+    cal_second_answers, cal_second_chatgpt_answers,
+    cal_second_chatgpt_semantic_ids, cal_second_chatgpt_probs,
+    retrieved_thr, chatgpt_qa_thr,
+    scorer=scorer,
+    embedding_model = semantic_model
+,
+    cluster=True
+)
 
     print('PAC-TRAC')
     print('Desired coverage rate', 1-args.alpha)
@@ -752,7 +811,8 @@ if __name__ == '__main__':
         retrieved_scores, queries,
         answers, chatgpt_answers, 
         chatgpt_semantic_ids, chatgpt_probs,
-        scorer=scorer, semantic_model=semantic_model, semantic_tokenizer=semantic_tokenizer,
+        scorer=scorer, embedding_model = semantic_model
+,
         cluster=True, kernel=20)
 
     print('Vanila')
