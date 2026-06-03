@@ -128,18 +128,7 @@ def read_chatgpt_results(task, dir=None):
 def coverage(
         retrieved_true_scores_list, opensource_true_scores_list,
         retrieved_thr, qa_thr):
-    """
-    Calcule la couverture basée sur les scores vrais de récupération et de QA par rapport aux seuils.
 
-    Entrées:
-    - retrieved_true_scores_list (list): Liste des scores vrais pour les éléments récupérés.
-    - opensource_true_scores_list (list): Liste des scores vrais pour QA (probablement ChatGPT).
-    - retrieved_thr (float): Seuil pour les scores de récupération.
-    - qa_thr (float): Seuil pour les scores de QA.
-
-    Sorties:
-    - list: Une liste de valeurs booléennes indiquant si chaque élément dépasse les deux seuils.
-    """
     includes = []
     for idx, (retrieved_true_score, opensource_true_score) in enumerate(zip(retrieved_true_scores_list, opensource_true_scores_list)):
 #         if idx > 20:
@@ -157,7 +146,6 @@ def _evaluate_worker(i, test_retrieved_scores_list, test_answers_list,
                      shared_includes, shared_semantic_counts, vanilla=False):
     """
     Fonction worker pour l'évaluation multiprocessing des données de test.
-
     Entrées:
     - i (int): Index du worker/processus.
     - test_retrieved_scores_list (list): Liste des scores de récupération pour les chunks de données de test.
@@ -171,7 +159,6 @@ def _evaluate_worker(i, test_retrieved_scores_list, test_answers_list,
     - shared_includes (Value): Valeur partagée pour accumuler le comptage des inclusions.
     - shared_semantic_counts (Value): Valeur partagée pour accumuler le comptage des sémantiques.
     - vanilla (bool, optionnel): Si True, utilise l'évaluation vanilla sans seuils. Par défaut False.
-
     Sorties:
     - None: Met à jour les valeurs partagées avec les inclusions et comptages sémantiques calculés.
     """
