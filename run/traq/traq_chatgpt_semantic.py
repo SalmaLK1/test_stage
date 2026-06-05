@@ -601,7 +601,7 @@ if __name__ == '__main__':
     print('qa coverage', qa_coverage)
     print('retrieve thr', retrieved_thr)
     print('qa thr', chatgpt_qa_thr)
-
+    
     retrieved_coverage = np.mean(np.array(test_retrieved_true_scores) >= retrieved_thr)
     test_scores = []
     for scores in test_chatgpt_true_scores:
