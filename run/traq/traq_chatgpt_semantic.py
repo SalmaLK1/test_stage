@@ -1,4 +1,5 @@
 import os
+from xml.parsers.expat import model
 import certifi
 os.environ["SSL_CERT_FILE"] = certifi.where()
 os.environ["HF_HUB_DISABLE_SSL_VERIFICATION"] = "1"
@@ -138,7 +139,7 @@ def run(i, shared_includes, shared_semantic_counts, retrieved_thr, chatgpt_qa_th
                                     scores = scorer.score(answer_tmp,
                                                             predicted_answer)
                                     scores = scores['rouge1'][2]
-                                    if scores >= 0.3:
+                                    if scores >= 0.3:  
                                         include = True
                                         break
         if cluster:
@@ -149,6 +150,7 @@ def run(i, shared_includes, shared_semantic_counts, retrieved_thr, chatgpt_qa_th
             semantic_counts.append(len(semantics))
         semantics_total.append(semantic_set_ids)
         includes.append(include)
+    print("semantics" , semantics)
     shared_includes.value += np.sum(includes)
     shared_semantic_counts.value += np.sum(semantic_counts)
 
@@ -166,7 +168,11 @@ def evaluate(
     test_chatgpt_semantic_ids_list = [test_chatgpt_semantic_ids[int(lens[i]):int(lens[i+1])] for i in range(kernel)]
     test_chatgpt_probs_list = [test_chatgpt_probs[int(lens[i]):int(lens[i+1])] for i in range(kernel)]
     test_answers_list = [test_answers[int(lens[i]):int(lens[i+1])] for i in range(kernel)]
-
+    print("test_queries_list", len(test_queries_list))
+    
+    for i in range(kernel):
+        print(f"test_queries_list[{i}]", len(test_queries_list[i]))
+        
     processes = []
     shared_includes = Value('f', 0.0)
     shared_semantic_counts = Value('f', 0.0)
@@ -182,6 +188,7 @@ def evaluate(
     for process in processes:
         process.join()
     return shared_includes.value/length, 0.0, shared_semantic_counts.value/length
+
 
 def run_vanila(i, shared_includes, shared_semantic_counts, test_queries_list,
         test_retrieved_scores_list, test_answers_list, \
@@ -275,7 +282,7 @@ def softmax(vec):
 dimensions = [w1, w2]
 
 """
-Weight Bonf module
+Weight BONF module
 """
 w1 = Real(name='w1', low=0.0, high=1.0)
 w2 = Real(name='w2', low=0.0, high=1.0)
@@ -345,11 +352,11 @@ def compute_semantic_clusterring(model, tokenizer,
     unique_generated_texts, item_occurance = \
         utils.unique_items(answers)
 
-    # unique_generated_texts = list(set(answers))
+     #unique_generated_texts = list(set(answers))
     semantic_set_ids = {}
     for index, answer in enumerate(unique_generated_texts):
         semantic_set_ids[answer] = index
-    # print('Number of unique answers:', len(unique_generated_texts))
+    print('Number of unique answers:', len(unique_generated_texts))
 
     with torch.no_grad():
         semantics = [0]
@@ -384,6 +391,141 @@ def compute_semantic_clusterring(model, tokenizer,
     semantic_probs = utils.get_semantic_prob(semantic_set_ids, item_occurance)
     return semantic_set_ids, semantic_probs, item_occurance
 
+################# Matrice de similarité NLI  #####################
+
+def compute_nli_similarity_matrix(question, answers, tokenizer, model):
+    """
+    Build a symmetric NLI similarity matrix for a set of answers.
+
+    For each pair (a_i, a_j), we compute the entailment probability in both
+    directions and keep the minimum to obtain a symmetric relation.
+
+    The return matrix S satisfies:
+        S[i, j] = min(P(entailment | a_i, a_j), P(entailment | a_j, a_i))
+    and S[i, i] = 1.
+    """
+    unique_answers, _ = utils.unique_items(answers)
+    n = len(unique_answers)
+
+    if n == 0:
+        return np.zeros((0, 0), dtype=np.float32)
+    if n == 1:
+        return np.ones((1, 1), dtype=np.float32)
+
+    similarity_matrix = np.eye(n, dtype=np.float32)
+
+    for i in range(n):
+        for j in range(i + 1, n):
+            answer_i = unique_answers[i]
+            answer_j = unique_answers[j]
+
+            inputs = tokenizer(
+                answer_i,
+                answer_j,
+                return_tensors="pt",
+                truncation=True,
+                padding=True,
+            ).to(model.device)
+
+            with torch.no_grad():
+                logits = model(**inputs).logits
+                probs = torch.softmax(logits, dim=-1)
+            forward = probs[0, 2].item()  # entailment class
+
+            inputs_rev = tokenizer(
+                answer_j,
+                answer_i,
+                return_tensors="pt",
+                truncation=True,
+                padding=True,
+            ).to(model.device)
+
+            with torch.no_grad():
+                logits_rev = model(**inputs_rev).logits
+                probs_rev = torch.softmax(logits_rev, dim=-1)
+            backward = probs_rev[0, 2].item()
+
+            similarity = min(float(forward), float(backward))
+            similarity_matrix[i, j] = similarity
+            similarity_matrix[j, i] = similarity
+
+    return similarity_matrix
+
+
+def pairwise_mse_loss(S_nli, S_emb):
+    """Compute a simple mean squared error between two similarity matrices."""
+    S_nli = np.asarray(S_nli, dtype=np.float64)
+    S_emb = np.asarray(S_emb, dtype=np.float64)
+    return float(np.mean((S_nli - S_emb) ** 2))
+
+
+def rowwise_kl_divergence(S_nli, S_emb, eps=1e-12):
+    """Compute a row-wise KL divergence between normalized similarity matrices."""
+    S_nli = np.asarray(S_nli, dtype=np.float64)
+    S_emb = np.asarray(S_emb, dtype=np.float64)
+
+    p = S_nli / (S_nli.sum(axis=1, keepdims=True) + eps)
+    q = S_emb / (S_emb.sum(axis=1, keepdims=True) + eps)
+
+    p = np.clip(p, eps, None)
+    q = np.clip(q, eps, None)
+
+    return float(np.mean(np.sum(p * (np.log(p) - np.log(q)), axis=1)))
+
+
+def compare_semantic_spaces(question, answers, nli_tokenizer=None, nli_model=None,
+                           embedding_model=None, return_matrices=True):
+    """
+    Compare the semantic structure induced by NLI versus by embeddings.
+
+    Parameters
+    ----------
+    question : str
+        The query text used for the NLI pair construction.
+    answers : list[str]
+        Candidate answers to compare.
+    nli_tokenizer, nli_model : optional
+        NLI tokenizer and model used to produce S_nli.
+    embedding_model : optional
+        SentenceTransformer or similar embedding encoder used to produce S_emb.
+    return_matrices : bool
+        Whether to include the full matrices in the returned dict.
+
+    Returns
+    -------
+    dict
+        Contains the unique answers, the NLI matrix, the embedding matrix,
+        and the divergence losses when both spaces are available.
+    """
+    unique_answers, _ = utils.unique_items(answers)
+    result = {
+        "answers": answers,
+        "unique_answers": unique_answers,
+        "S_nli": None,
+        "S_emb": None,
+        "mse": None,
+        "kl_divergence": None,
+    }
+
+    if nli_tokenizer is not None and nli_model is not None and len(unique_answers) > 0:
+        result["S_nli"] = compute_nli_similarity_matrix(
+            question, unique_answers, nli_tokenizer, nli_model
+        )
+
+    if embedding_model is not None and len(unique_answers) > 0:
+        result["S_emb"] = compute_embedding_similarity_matrix(
+            unique_answers, embedding_model
+        )
+
+    if result["S_nli"] is not None and result["S_emb"] is not None:
+        result["mse"] = pairwise_mse_loss(result["S_nli"], result["S_emb"])
+        result["kl_divergence"] = rowwise_kl_divergence(result["S_nli"], result["S_emb"])
+
+    if not return_matrices:
+        result["S_nli"] = None
+        result["S_emb"] = None
+
+    return result
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
@@ -601,7 +743,6 @@ if __name__ == '__main__':
     print('qa coverage', qa_coverage)
     print('retrieve thr', retrieved_thr)
     print('qa thr', chatgpt_qa_thr)
-    
     retrieved_coverage = np.mean(np.array(test_retrieved_true_scores) >= retrieved_thr)
     test_scores = []
     for scores in test_chatgpt_true_scores:
@@ -609,7 +750,6 @@ if __name__ == '__main__':
     qa_coverage = np.mean(np.array(test_scores) >= chatgpt_qa_thr)
     print('test retrieval coverage', retrieved_coverage)
     print('test qa coverage', qa_coverage)
-
     results_dict["retrieval_coverage"] = retrieved_coverage
     results_dict["qa_coverage"] = qa_coverage
 
@@ -663,7 +803,7 @@ if __name__ == '__main__':
     kernel = 5
 
     """
-    Weight Bonf module
+    Weight TRAC module
     """
     result = gp_minimize(
         func=objective,
@@ -672,7 +812,7 @@ if __name__ == '__main__':
         n_calls=15,
         random_state=args.seed,
         verbose=False,
-        x0=[[1, 1]])
+        x0=[[1, 1]]) 
 
     print("Best fitness:", result.fun)
     print("Best parameters:", softmax(result.x))
@@ -704,7 +844,7 @@ if __name__ == '__main__':
 
     results_dict["TRAC_coverage"] = np.mean(results[0])
     results_dict["TRAC_average_semantic"] = np.mean(results[2])
-
+###############################
     alpha_retrieve = alpha * (1/2.0)
     alpha_qa = alpha * (1/2.0)
     retrieved_thr = utils.compute_threshold(cal_first_retrieved_true_scores, alpha=alpha_retrieve)

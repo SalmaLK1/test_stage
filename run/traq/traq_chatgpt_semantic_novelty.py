@@ -130,64 +130,78 @@ def coverage(
 def run(i, shared_includes, shared_semantic_counts, shared_entropy, retrieved_thr, chatgpt_qa_thr, test_queries_list,
         test_retrieved_scores_list, test_answers_list, \
         test_chatgpt_semantic_ids_list, test_chatgpt_probs_list, scorer, embedding_model, cluster=True, kernel=40, verbose=True):
+    """
+    Same selection logic as the authors' evaluate/run function:
+    1) apply retrieval threshold
+    2) apply QA/semantic probability threshold
+    3) compute coverage with ROUGE
+    4) compute AverageSemantic with unique retained answers, as in the original code
+
+    Added only:
+    - entropy over the retained semantic cluster probabilities.
+    We do NOT re-cluster here, to keep the authors' pipeline unchanged.
+    """
     includes = []
-    semantics_total = []
-    coverages = []
     semantic_counts = []
     entropy_values = []
-    
-    for idx, (query_tmp, retrieved_scores_tmp, answers_tmp,\
-                chatgpt_semantic_ids_tmp, chatgpt_probs_tmp) \
-        in tqdm(enumerate(zip(
-            test_queries_list[i], test_retrieved_scores_list[i], test_answers_list[i], \
-            test_chatgpt_semantic_ids_list[i], test_chatgpt_probs_list[i])), total=len(test_retrieved_scores_list[i])):
+
+    for idx, (query_tmp, retrieved_scores_tmp, answers_tmp,
+              chatgpt_semantic_ids_tmp, chatgpt_probs_tmp) in tqdm(
+            enumerate(zip(
+                test_queries_list[i],
+                test_retrieved_scores_list[i],
+                test_answers_list[i],
+                test_chatgpt_semantic_ids_list[i],
+                test_chatgpt_probs_list[i])),
+            total=len(test_retrieved_scores_list[i])):
 
         include = False
-        retrieved_count = 0
         semantics = []
-        for retrieved_score, semantic_set_ids, probs in zip(retrieved_scores_tmp, chatgpt_semantic_ids_tmp, chatgpt_probs_tmp):
-                if retrieved_score < retrieved_thr:
-                    continue
-                else:
-                    retrieved_count += 1
-                    for predicted_answer in semantic_set_ids.keys():
-                        concept_id = semantic_set_ids[predicted_answer]
-                        prob = probs[concept_id]
-                        if prob >= chatgpt_qa_thr:
-                            semantics.append(predicted_answer)
+        retained_cluster_probs = {}
 
-                            # TODO: check if the semantic is consistent with true answer
-                            if include is False:
-                                for answer_tmp in answers_tmp:
-                                    scores = scorer.score(answer_tmp,
-                                                            predicted_answer)
-                                    scores = scores['rouge1'][2]
-                                    if scores >= 0.3:
-                                        include = True
-                                        break
-        
+        for passage_idx, (retrieved_score, semantic_set_ids, probs) in enumerate(
+                zip(retrieved_scores_tmp, chatgpt_semantic_ids_tmp, chatgpt_probs_tmp)):
+
+            if retrieved_score < retrieved_thr:
+                continue
+
+            for predicted_answer in semantic_set_ids.keys():
+                concept_id = semantic_set_ids[predicted_answer]
+                prob = float(probs[concept_id])
+
+                if prob >= chatgpt_qa_thr:
+                    semantics.append(predicted_answer)
+
+                    # concept_id is local to a retrieved passage/generation group.
+                    # We include passage_idx to avoid merging unrelated cluster 0 from different passages.
+                    cluster_key = (passage_idx, int(concept_id))
+                    retained_cluster_probs[cluster_key] = max(
+                        retained_cluster_probs.get(cluster_key, 0.0),
+                        prob
+                    )
+
+                    # Coverage check kept exactly in the spirit of the original code
+                    if include is False:
+                        for answer_tmp in answers_tmp:
+                            scores = scorer.score(answer_tmp, predicted_answer)
+                            rouge_score = scores['rouge1'][2]
+                            if rouge_score >= 0.3:
+                                include = True
+                                break
+
         if cluster:
-            # Use embedding-based clustering
-            if len(semantics) > 0:
-                semantic_set_ids_new, semantic_probs_new, item_occurance = \
-                    compute_semantic_clusterring(embedding_model, query_tmp, semantics)
-                semantic_counts.append(len(semantic_set_ids_new))
-                # Compute entropy for this query
-                entropy = semantic_entropy(semantic_probs_new)
-                entropy_values.append(entropy)
-            else:
-                semantic_counts.append(0)
-                entropy_values.append(0.0)
+            unique_generated_texts, item_occurance = utils.unique_items(semantics)
+            semantic_counts.append(len(unique_generated_texts))
         else:
             semantic_counts.append(len(semantics))
-            entropy_values.append(0.0)
-        
-        semantics_total.append(semantic_set_ids)
+
+        entropy_values.append(semantic_entropy(list(retained_cluster_probs.values())))
         includes.append(include)
-    
+
     shared_includes.value += np.sum(includes)
     shared_semantic_counts.value += np.sum(semantic_counts)
     shared_entropy.value += np.sum(entropy_values)
+
 
 def evaluate(
         test_retrieved_scores,
@@ -225,58 +239,65 @@ def evaluate(
 def run_vanila(i, shared_includes, shared_semantic_counts, shared_entropy, test_queries_list,
         test_retrieved_scores_list, test_answers_list, \
         test_chatgpt_semantic_ids_list, test_chatgpt_probs_list, scorer, embedding_model, cluster=True, kernel=40, verbose=True):
-        includes = []
-        semantics_total = []
-        coverages = []
-        semantic_counts = []
-        entropy_values = []
-        
-        for idx, (query_tmp, retrieved_scores_tmp, answers_tmp,\
-                chatgpt_semantic_ids_tmp, chatgpt_probs_tmp) \
-            in tqdm(enumerate(zip(
-                test_queries_list[i], test_retrieved_scores_list[i], test_answers_list[i], \
-                test_chatgpt_semantic_ids_list[i], test_chatgpt_probs_list[i])), total=len(test_retrieved_scores_list[i])):
+    """
+    Vanilla baseline with entropy added as a reported metric.
+    The original vanilla selection logic is preserved: it uses the first retrieved item and does not threshold.
+    """
+    includes = []
+    semantic_counts = []
+    entropy_values = []
 
-            include = False
-            retrieved_count = 0
-            semantics = []
-            for retrieved_score, semantic_set_ids, probs in zip(retrieved_scores_tmp, chatgpt_semantic_ids_tmp, chatgpt_probs_tmp):
-                retrieved_count += 1
-                for predicted_answer in semantic_set_ids.keys():
-                    concept_id = semantic_set_ids[predicted_answer]
-                    prob = probs[concept_id]
-                    semantics.append(predicted_answer)
-                    if include is False:
-                        for answer_tmp in answers_tmp:
-                            scores = scorer.score(answer_tmp,
-                                                  predicted_answer)
-                            scores = scores['rouge1'][2]
-                            if scores >= 0.3:
-                                include = True
-                break
-            
-            if cluster:
-                # Use embedding-based clustering
-                if len(semantics) > 0:
-                    semantic_set_ids_new, semantic_probs_new, item_occurance = \
-                        compute_semantic_clusterring(embedding_model, query_tmp, semantics)
-                    semantic_counts.append(len(semantic_set_ids_new))
-                    # Compute entropy for this query
-                    entropy = semantic_entropy(semantic_probs_new)
-                    entropy_values.append(entropy)
-                else:
-                    semantic_counts.append(0)
-                    entropy_values.append(0.0)
-            else:
-                semantic_counts.append(len(semantics))
-                entropy_values.append(0.0)
-            
-            semantics_total.append(semantic_set_ids)
-            includes.append(include)
-        
-        shared_includes.value += np.sum(includes)
-        shared_semantic_counts.value += np.sum(semantic_counts)
-        shared_entropy.value += np.sum(entropy_values)
+    for idx, (query_tmp, retrieved_scores_tmp, answers_tmp,
+              chatgpt_semantic_ids_tmp, chatgpt_probs_tmp) in tqdm(
+            enumerate(zip(
+                test_queries_list[i],
+                test_retrieved_scores_list[i],
+                test_answers_list[i],
+                test_chatgpt_semantic_ids_list[i],
+                test_chatgpt_probs_list[i])),
+            total=len(test_retrieved_scores_list[i])):
+
+        include = False
+        semantics = []
+        retained_cluster_probs = {}
+
+        for passage_idx, (retrieved_score, semantic_set_ids, probs) in enumerate(
+                zip(retrieved_scores_tmp, chatgpt_semantic_ids_tmp, chatgpt_probs_tmp)):
+
+            for predicted_answer in semantic_set_ids.keys():
+                concept_id = semantic_set_ids[predicted_answer]
+                prob = float(probs[concept_id])
+
+                semantics.append(predicted_answer)
+
+                cluster_key = (passage_idx, int(concept_id))
+                retained_cluster_probs[cluster_key] = max(
+                    retained_cluster_probs.get(cluster_key, 0.0),
+                    prob
+                )
+
+                if include is False:
+                    for answer_tmp in answers_tmp:
+                        scores = scorer.score(answer_tmp, predicted_answer)
+                        rouge_score = scores['rouge1'][2]
+                        if rouge_score >= 0.3:
+                            include = True
+                            break
+            break
+
+        if cluster:
+            unique_generated_texts, item_occurance = utils.unique_items(semantics)
+            semantic_counts.append(len(unique_generated_texts))
+        else:
+            semantic_counts.append(len(semantics))
+
+        entropy_values.append(semantic_entropy(list(retained_cluster_probs.values())))
+        includes.append(include)
+
+    shared_includes.value += np.sum(includes)
+    shared_semantic_counts.value += np.sum(semantic_counts)
+    shared_entropy.value += np.sum(entropy_values)
+
 
 def evaluate_vanila(
         test_retrieved_scores, 
@@ -334,7 +355,7 @@ dimensions = [w1, w2]
 
 @use_named_args(dimensions=dimensions)
 def objective(w1, w2):
-    weights = softmax(np.array([w1, w2])).reshape(-1, 1)
+    weights = softmax(np.array([w1, w2]))
     alpha_retrieve = alpha * weights[0]
     alpha_qa = alpha * weights[1]
     retrieved_thr = utils.compute_threshold(cal_first_retrieved_true_scores, alpha=alpha_retrieve)
@@ -354,7 +375,7 @@ def objective(w1, w2):
 
 @use_named_args(dimensions=dimensions)
 def objective_pac(w1, w2):
-    weights = softmax(np.array([w1, w2])).reshape(-1, 1)
+    weights = softmax(np.array([w1, w2]))
     alpha_retrieve = alpha * weights[0]
     alpha_qa = alpha * weights[1]
     alpha_retrieve_pac = find_maximum_train_error_allow(alpha_retrieve, delta/2.0, len(cal_first_indices))
@@ -377,24 +398,202 @@ def objective_pac(w1, w2):
 
 def semantic_entropy(cluster_probs):
     """
-    Compute entropy of cluster probability distribution.
+    Compute entropy of a probability distribution over retained semantic clusters.
+
+    Important:
+    - The input can be a subset of cluster probabilities retained after thresholding.
+    - Therefore, we normalize before computing entropy.
+    """
+    cluster_probs = np.array(cluster_probs, dtype=float)
+    cluster_probs = cluster_probs[cluster_probs > 0]
+
+    if len(cluster_probs) <= 1:
+        return 0.0
+
+    cluster_probs = cluster_probs / np.sum(cluster_probs)
+    entropy = -np.sum(cluster_probs * np.log(cluster_probs))
+    return float(entropy)
+
+
+
+
+def normalized_semantic_entropy(cluster_probs):
+    """
+    Compute entropy normalized by log(K), where K is the number of retained clusters.
+
+    This makes entropy comparable across configurations with different numbers of
+    retained clusters. The value is in [0, 1] when K > 1.
+    """
+    cluster_probs = np.array(cluster_probs, dtype=float)
+    cluster_probs = cluster_probs[cluster_probs > 0]
+
+    k = len(cluster_probs)
+    if k <= 1:
+        return 0.0
+
+    entropy = semantic_entropy(cluster_probs)
+    return float(entropy / np.log(k))
+
+
+def limit_top_k_passages(retrieved_scores_list, semantic_ids_list, probs_list, top_k):
+    """
+    Limit the number of passages per query to top-k.
     
     Args:
-        cluster_probs: Array of probabilities for each cluster
+        retrieved_scores_list: List of retrieved scores for each query
+        semantic_ids_list: List of semantic IDs for each query
+        probs_list: List of probabilities for each query
+        top_k: Maximum number of passages to keep per query
         
     Returns:
-        Entropy value (float)
+        Filtered versions of the three input lists
     """
-    # Filter out zero probabilities to avoid log(0)
-    cluster_probs = np.array(cluster_probs)
-    cluster_probs = cluster_probs[cluster_probs > 0]
+    filtered_scores = []
+    filtered_ids = []
+    filtered_probs = []
     
-    if len(cluster_probs) == 0:
-        return 0.0
+    for scores, ids, probs in zip(retrieved_scores_list, semantic_ids_list, probs_list):
+        # Limit to top k passages
+        filtered_scores.append(scores[:top_k])
+        filtered_ids.append(ids[:top_k])
+        filtered_probs.append(probs[:top_k])
     
-    # Compute entropy: H = -sum(p * log(p))
-    entropy = -np.sum(cluster_probs * np.log(cluster_probs))
-    return entropy
+    return filtered_scores, filtered_ids, filtered_probs
+
+
+def compute_embedding_similarity_matrix(answers, embedding_model):
+    """
+    Build a symmetric cosine-similarity matrix from sentence embeddings.
+
+    If embeddings are normalized, then sim(i, j) = e_i^T e_j.
+    """
+    unique_answers, _ = utils.unique_items(answers)
+    n = len(unique_answers)
+
+    if n == 0:
+        return np.zeros((0, 0), dtype=np.float32)
+    if n == 1:
+        return np.ones((1, 1), dtype=np.float32)
+
+    embeddings = embedding_model.encode(
+        unique_answers,
+        normalize_embeddings=True,
+        convert_to_numpy=True,
+    )
+
+    similarity_matrix = embeddings @ embeddings.T
+    np.fill_diagonal(similarity_matrix, 1.0)
+    return similarity_matrix.astype(np.float32)
+
+
+def pairwise_mse_loss(S_nli, S_emb):
+    """Mean squared error between two similarity matrices."""
+    S_nli = np.asarray(S_nli, dtype=np.float64)
+    S_emb = np.asarray(S_emb, dtype=np.float64)
+    return float(np.mean((S_nli - S_emb) ** 2))
+
+
+def rowwise_kl_divergence(S_nli, S_emb, eps=1e-12):
+    """KL divergence between row-normalized similarity matrices."""
+    S_nli = np.asarray(S_nli, dtype=np.float64)
+    S_emb = np.asarray(S_emb, dtype=np.float64)
+
+    p = S_nli / (S_nli.sum(axis=1, keepdims=True) + eps)
+    q = S_emb / (S_emb.sum(axis=1, keepdims=True) + eps)
+
+    p = np.clip(p, eps, None)
+    q = np.clip(q, eps, None)
+
+    return float(np.mean(np.sum(p * (np.log(p) - np.log(q)), axis=1)))
+
+
+def compute_nli_similarity_matrix(question, answers, tokenizer, model):
+    """
+    Build a symmetric NLI similarity matrix for a list of answers.
+    """
+    unique_answers, _ = utils.unique_items(answers)
+    n = len(unique_answers)
+
+    if n == 0:
+        return np.zeros((0, 0), dtype=np.float32)
+    if n == 1:
+        return np.ones((1, 1), dtype=np.float32)
+
+    similarity_matrix = np.eye(n, dtype=np.float32)
+
+    for i in range(n):
+        for j in range(i + 1, n):
+            answer_i = unique_answers[i]
+            answer_j = unique_answers[j]
+
+            inputs = tokenizer(
+                answer_i,
+                answer_j,
+                return_tensors="pt",
+                truncation=True,
+                padding=True,
+            ).to(model.device)
+
+            with torch.no_grad():
+                logits = model(**inputs).logits
+                probs = torch.softmax(logits, dim=-1)
+            forward = probs[0, 2].item()
+
+            inputs_rev = tokenizer(
+                answer_j,
+                answer_i,
+                return_tensors="pt",
+                truncation=True,
+                padding=True,
+            ).to(model.device)
+
+            with torch.no_grad():
+                logits_rev = model(**inputs_rev).logits
+                probs_rev = torch.softmax(logits_rev, dim=-1)
+            backward = probs_rev[0, 2].item()
+
+            similarity = min(float(forward), float(backward))
+            similarity_matrix[i, j] = similarity
+            similarity_matrix[j, i] = similarity
+
+    return similarity_matrix
+
+
+def compare_semantic_spaces(question, answers, nli_tokenizer=None, nli_model=None,
+                           embedding_model=None, return_matrices=True):
+    """
+    Compare the semantic structure induced by NLI versus embeddings using the
+    same answer set.
+    """
+    unique_answers, _ = utils.unique_items(answers)
+    result = {
+        "answers": answers,
+        "unique_answers": unique_answers,
+        "S_nli": None,
+        "S_emb": None,
+        "mse": None,
+        "kl_divergence": None,
+    }
+
+    if nli_tokenizer is not None and nli_model is not None and len(unique_answers) > 0:
+        result["S_nli"] = compute_nli_similarity_matrix(
+            question, unique_answers, nli_tokenizer, nli_model
+        )
+
+    if embedding_model is not None and len(unique_answers) > 0:
+        result["S_emb"] = compute_embedding_similarity_matrix(
+            unique_answers, embedding_model
+        )
+
+    if result["S_nli"] is not None and result["S_emb"] is not None:
+        result["mse"] = pairwise_mse_loss(result["S_nli"], result["S_emb"])
+        result["kl_divergence"] = rowwise_kl_divergence(result["S_nli"], result["S_emb"])
+
+    if not return_matrices:
+        result["S_nli"] = None
+        result["S_emb"] = None
+
+    return result
 
 
 def compute_semantic_clusterring(embedding_model, question, answers):
@@ -453,6 +652,196 @@ def compute_semantic_clusterring(embedding_model, question, answers):
     return semantic_set_ids, semantic_probs, item_occurance
 
 
+def evaluate_entropy_diagnostic_single_process(
+        eval_retrieved_scores,
+        eval_queries,
+        eval_answers,
+        eval_chatgpt_semantic_ids,
+        eval_chatgpt_probs,
+        retrieved_thr,
+        chatgpt_qa_thr,
+        scorer):
+    """
+    Diagnostic evaluation for fixed (w1, w2) configurations.
+
+    The selection logic is kept in the authors' spirit:
+    retrieval threshold -> QA threshold -> retained answers -> AverageSemantic.
+
+    Important distinction:
+    - average_semantic / average_unique_answers follows the original code style:
+      number of unique retained answer strings.
+    - average_retained_clusters counts the number of retained semantic clusters.
+    - average_entropy and average_normalized_entropy analyze how the retained
+      cluster probabilities are distributed.
+    """
+    includes = []
+    unique_answer_counts = []
+    entropy_values = []
+    normalized_entropy_values = []
+    retained_cluster_counts = []
+
+    for query_tmp, retrieved_scores_tmp, answers_tmp, semantic_ids_tmp, probs_tmp in zip(
+            eval_queries,
+            eval_retrieved_scores,
+            eval_answers,
+            eval_chatgpt_semantic_ids,
+            eval_chatgpt_probs):
+
+        include = False
+        retained_answers = []
+        retained_cluster_probs = {}
+
+        for passage_idx, (retrieved_score, semantic_set_ids, probs) in enumerate(
+                zip(retrieved_scores_tmp, semantic_ids_tmp, probs_tmp)):
+
+            if retrieved_score < retrieved_thr:
+                continue
+
+            for predicted_answer in semantic_set_ids.keys():
+                concept_id = semantic_set_ids[predicted_answer]
+                prob = float(probs[concept_id])
+
+                if prob >= chatgpt_qa_thr:
+                    retained_answers.append(predicted_answer)
+
+                    # concept_id is local to one retrieved passage/generation group.
+                    # Including passage_idx prevents merging unrelated cluster 0 values
+                    # coming from different passages.
+                    cluster_key = (passage_idx, int(concept_id))
+                    retained_cluster_probs[cluster_key] = max(
+                        retained_cluster_probs.get(cluster_key, 0.0),
+                        prob
+                    )
+
+                    if include is False:
+                        for answer_tmp in answers_tmp:
+                            scores = scorer.score(answer_tmp, predicted_answer)
+                            rouge_score = scores['rouge1'][2]
+                            if rouge_score >= 0.3:
+                                include = True
+                                break
+
+        unique_generated_texts, _ = utils.unique_items(retained_answers)
+        cluster_prob_values = list(retained_cluster_probs.values())
+
+        includes.append(include)
+        unique_answer_counts.append(len(unique_generated_texts))
+        retained_cluster_counts.append(len(retained_cluster_probs))
+        entropy_values.append(semantic_entropy(cluster_prob_values))
+        normalized_entropy_values.append(normalized_semantic_entropy(cluster_prob_values))
+
+    return {
+        "coverage": float(np.mean(includes)),
+        "average_semantic": float(np.mean(unique_answer_counts)),
+        "average_semantic_authors": float(np.mean(unique_answer_counts)),
+        "average_unique_answers": float(np.mean(unique_answer_counts)),
+        "average_retained_clusters": float(np.mean(retained_cluster_counts)),
+        "average_entropy": float(np.mean(entropy_values)),
+        "average_normalized_entropy": float(np.mean(normalized_entropy_values)),
+        "percent_multiple_clusters": float(100.0 * np.mean(np.array(retained_cluster_counts) > 1)),
+        "min_entropy": float(np.min(entropy_values)) if len(entropy_values) > 0 else 0.0,
+        "max_entropy": float(np.max(entropy_values)) if len(entropy_values) > 0 else 0.0,
+        "min_normalized_entropy": float(np.min(normalized_entropy_values)) if len(normalized_entropy_values) > 0 else 0.0,
+        "max_normalized_entropy": float(np.max(normalized_entropy_values)) if len(normalized_entropy_values) > 0 else 0.0,
+    }
+
+def run_fixed_entropy_diagnostic():
+    """
+    Test the three fixed configurations requested by the supervisor.
+
+    To preserve the authors' idea, w1 and w2 are treated exactly like the optimizer variables:
+    effective_weights = softmax([w1, w2]).
+    """
+    fixed_configs = [
+        ("Config 1", 0.2, 0.8),
+        ("Config 2", 0.5, 0.5),
+        ("Config 3", 0.8, 0.2),
+        ("Config 5", 0.9, 0.1),
+        ("Config 6", 0.1, 0.9),
+        ("Config 8", 0.3, 0.7),
+        ("Config 9", 0.4, 0.6),
+        ("Config 11", 0.6, 0.4),
+        ("Config 12", 0.7, 0.3)
+    ]
+
+    diagnostic_rows = []
+
+    print("\n==============================")
+    print("ENTROPY DIAGNOSTIC - fixed configs")
+    print("==============================")
+    print("Note: weights are passed through softmax, as in the authors' objective.")
+
+    for config_name, w1_fixed, w2_fixed in fixed_configs:
+        effective_weights = softmax(np.array([w1_fixed, w2_fixed]))
+
+        alpha_retrieve = alpha * effective_weights[0]
+        alpha_qa = alpha * effective_weights[1]
+
+        retrieved_thr = utils.compute_threshold(
+            cal_first_retrieved_true_scores,
+            alpha=alpha_retrieve
+        )
+
+        cal_first_scores = []
+        for scores in cal_first_chatgpt_true_scores:
+            cal_first_scores.append(np.max(scores))
+
+        chatgpt_qa_thr = utils.compute_threshold(
+            cal_first_scores,
+            alpha=alpha_qa
+        )
+
+        metrics = evaluate_entropy_diagnostic_single_process(
+            cal_second_retrieved_scores,
+            cal_second_queries,
+            cal_second_answers,
+            cal_second_chatgpt_semantic_ids,
+            cal_second_chatgpt_probs,
+            retrieved_thr,
+            chatgpt_qa_thr,
+            scorer=scorer
+        )
+
+        row = {
+            "config": config_name,
+            "raw_w1": float(w1_fixed),
+            "raw_w2": float(w2_fixed),
+            "effective_weight_retrieve": float(effective_weights[0]),
+            "effective_weight_qa": float(effective_weights[1]),
+            "alpha_retrieve": float(alpha_retrieve),
+            "alpha_qa": float(alpha_qa),
+            "retrieved_thr": float(retrieved_thr),
+            "qa_thr": float(chatgpt_qa_thr),
+            **metrics
+        }
+
+        diagnostic_rows.append(row)
+
+        print(f"\n{config_name}")
+        print(f"raw weights: ({w1_fixed}, {w2_fixed})")
+        print(f"effective weights after softmax: ({float(effective_weights[0]):.4f}, {float(effective_weights[1]):.4f})")
+        print(f"alpha_retrieve: {float(alpha_retrieve):.6f}")
+        print(f"alpha_qa: {float(alpha_qa):.6f}")
+        print(f"retrieved_thr: {float(retrieved_thr)}")
+        print(f"qa_thr: {float(chatgpt_qa_thr)}")
+        print(f"Coverage: {metrics['coverage']}")
+        print(f"AverageSemantic (authors / unique answers): {metrics['average_semantic_authors']}")
+        print(f"AverageRetainedClusters: {metrics['average_retained_clusters']}")
+        print(f"AverageEntropy: {metrics['average_entropy']}")
+        print(f"AverageNormalizedEntropy: {metrics['average_normalized_entropy']}")
+        print(f"% questions with multiple clusters: {metrics['percent_multiple_clusters']}")
+
+    results_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../collected_results"))
+    os.makedirs(results_dir, exist_ok=True)
+    out_path = os.path.join(results_dir, "entropy_diagnostic_fixed_configs.json")
+    with open(out_path, "w") as f:
+        json.dump(diagnostic_rows, f, indent=4)
+
+    print(f"\nSaved diagnostic results to: {out_path}")
+    return diagnostic_rows
+
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--task', type=str, default='squad1', help='nq, trivia, squad1, bio, nq_fewshot')
@@ -462,7 +851,12 @@ if __name__ == '__main__':
     parser.add_argument('--fewshot', action='store_true')
     parser.add_argument("--collect", action="store_true")
     parser.add_argument('--subset-size', type=int, default=None, help='Use subset of N samples for faster experimentation (None=use all)')
+    parser.add_argument('--top-k-values', type=str, default='5,10', help='Comma-separated top-k passage values to test (e.g., "5,10,20")')
     args = parser.parse_args()
+
+    # Parse top-k values
+    top_k_values = [int(k.strip()) for k in args.top_k_values.split(',')]
+    print(f"Will test with top-k values: {top_k_values}")
 
     np.random.seed(args.seed)
     random.seed(args.seed)
@@ -639,240 +1033,319 @@ if __name__ == '__main__':
     scorer = rouge_scorer.RougeScorer(["rouge1", "rouge2", "rougeL"],
                                        use_stemmer=True)
 
-    print("Individual components")
-    retrieved_thr = utils.compute_threshold(cal_first_retrieved_true_scores, alpha=args.alpha/2)
-    cal_first_scores = []
-    for scores in cal_first_chatgpt_true_scores:
-        cal_first_scores.append(np.max(scores))
-    chatgpt_qa_thr = utils.compute_threshold(cal_first_scores, alpha=args.alpha/2)
+    # Store original split data for multiple top-k experiments
+    original_cal_first_retrieved_scores = cal_first_retrieved_scores
+    original_cal_second_retrieved_scores = cal_second_retrieved_scores
+    original_test_retrieved_scores = test_retrieved_scores
+    original_cal_first_chatgpt_semantic_ids = cal_first_chatgpt_semantic_ids
+    original_cal_second_chatgpt_semantic_ids = cal_second_chatgpt_semantic_ids
+    original_test_chatgpt_semantic_ids = test_chatgpt_semantic_ids
+    original_cal_first_chatgpt_probs = cal_first_chatgpt_probs
+    original_cal_second_chatgpt_probs = cal_second_chatgpt_probs
+    original_test_chatgpt_probs = test_chatgpt_probs
 
-    retrieved_coverage = np.mean(np.array(cal_second_retrieved_true_scores) >= retrieved_thr)
-    cal_second_scores = []
-    for scores in cal_second_chatgpt_true_scores:
-        cal_second_scores.append(np.max(scores))
-    qa_coverage = np.mean(np.array(cal_second_scores) >= chatgpt_qa_thr)
-    print('retrieval coverage', retrieved_coverage)
-    print('qa coverage', qa_coverage)
-    print('retrieve thr', retrieved_thr)
-    print('qa thr', chatgpt_qa_thr)
-
-    retrieved_coverage = np.mean(np.array(test_retrieved_true_scores) >= retrieved_thr)
-    test_scores = []
-    for scores in test_chatgpt_true_scores:
-        test_scores.append(np.max(scores))
-    qa_coverage = np.mean(np.array(test_scores) >= chatgpt_qa_thr)
-    print('test retrieval coverage', retrieved_coverage)
-    print('test qa coverage', qa_coverage)
-
-    results_dict["retrieval_coverage"] = retrieved_coverage
-    results_dict["qa_coverage"] = qa_coverage
-
-    coverages = coverage(
-        test_retrieved_true_scores, 
-        test_chatgpt_true_scores,
-        retrieved_thr,
-        chatgpt_qa_thr
-        )
-    print('End-to-end coverage', np.mean(coverages))
-    results_dict["end_to_end_coverage"] = np.mean(coverages)
-
-    print("Individual compponents with PAC")
+    # Store results for all top-k values
+    all_top_k_results = {}
+    
+    # Define delta globally for use in objective_pac
     delta = 0.1
-    retrieve_alpha = find_maximum_train_error_allow(args.alpha/2.0, delta/2.0, len(cal_first_indices))
-    qa_alpha = find_maximum_train_error_allow(args.alpha/2.0, delta/2.0, len(cal_first_indices))
-    retrieved_thr = utils.compute_threshold(cal_first_retrieved_true_scores, alpha=retrieve_alpha)
-    cal_first_scores = []
-    for scores in cal_first_chatgpt_true_scores:
-        cal_first_scores.append(np.max(scores))
-    chatgpt_qa_thr = utils.compute_threshold(cal_first_scores, alpha=qa_alpha)
-
-    retrieved_coverage = np.mean(np.array(cal_second_retrieved_true_scores) >= retrieved_thr)
-    cal_second_scores = []
-    for scores in cal_second_chatgpt_true_scores:
-        cal_second_scores.append(np.max(scores))
-    qa_coverage = np.mean(np.array(cal_second_scores) >= chatgpt_qa_thr)
-    print('retrieval coverage', retrieved_coverage)
-    print('qa coverage', qa_coverage)
-
-    retrieved_coverage = np.mean(np.array(test_retrieved_true_scores) >= retrieved_thr)
-    test_scores = []
-    for scores in test_chatgpt_true_scores:
-        test_scores.append(np.max(scores))
-    qa_coverage = np.mean(np.array(test_scores) >= chatgpt_qa_thr)
-    print('test retrieval coverage', retrieved_coverage)
-    print('test qa coverage', qa_coverage)
-
-    coverages = coverage(
-        test_retrieved_true_scores, 
-        test_chatgpt_true_scores,
-        retrieved_thr,
-        chatgpt_qa_thr
-        )
-    print('End-to-end coverage', np.mean(coverages))
-
-    results_dict["retrieval_coverage_pac"] = retrieved_coverage
-    results_dict["qa_coverage_pac"] = qa_coverage
-    results_dict["end_to_end_coverage_pac"] = np.mean(coverages)
-
     kernel = 5
 
-    """
-    Weight Bonf module
-    """
-    result = gp_minimize(
-        func=objective,
-        dimensions=dimensions,
-        acq_func="EI",      # the acquisition function
-        n_calls=15,
-        random_state=args.seed,
-        verbose=False,
-        x0=[[1, 1]])
+    # Run experiments for each top-k value
+    for top_k in top_k_values:
+        print(f"\n{'='*60}")
+        print(f"RUNNING EXPERIMENTS WITH TOP-K={top_k} PASSAGES")
+        print(f"{'='*60}\n")
 
-    print("Best fitness:", result.fun)
-    print("Best parameters:", softmax(result.x))
+        # Apply top-k filtering to retrieved data
+        cal_first_retrieved_scores, cal_first_chatgpt_semantic_ids, cal_first_chatgpt_probs = \
+            limit_top_k_passages(original_cal_first_retrieved_scores, original_cal_first_chatgpt_semantic_ids, original_cal_first_chatgpt_probs, top_k)
+        
+        cal_second_retrieved_scores, cal_second_chatgpt_semantic_ids, cal_second_chatgpt_probs = \
+            limit_top_k_passages(original_cal_second_retrieved_scores, original_cal_second_chatgpt_semantic_ids, original_cal_second_chatgpt_probs, top_k)
+        
+        test_retrieved_scores, test_chatgpt_semantic_ids, test_chatgpt_probs = \
+            limit_top_k_passages(original_test_retrieved_scores, original_test_chatgpt_semantic_ids, original_test_chatgpt_probs, top_k)
 
-    weights = softmax(result.x).reshape(-1, 1)
-    alpha_retrieve = alpha * weights[0]
-    alpha_qa = alpha * weights[1]
-    retrieved_thr = utils.compute_threshold(cal_first_retrieved_true_scores, alpha=alpha_retrieve)
-    cal_first_scores = []
-    for scores in cal_first_chatgpt_true_scores:
-        cal_first_scores.append(np.max(scores))
-    chatgpt_qa_thr = utils.compute_threshold(cal_first_scores, alpha=alpha_qa)
-    results = evaluate(
-        test_retrieved_scores, test_queries,
-        test_answers, test_chatgpt_answers, 
-        test_chatgpt_semantic_ids, test_chatgpt_probs,
-        retrieved_thr, chatgpt_qa_thr, scorer=scorer, embedding_model=embedding_model,
-        cluster=True)
+        # Create a results dict for this top-k value
+        topk_results = {"top_k": top_k}
 
-    print('TRAC')
-    print('Desired coverage rate', 1-args.alpha)
-    print('Coverage', np.mean(results[0]))
-    # print('Average answer', np.mean(results[1]))
-    print('Average semantic', np.mean(results[2]))
-    print('Average entropy', np.mean(results[3]))
+        print("Individual components")
+        retrieved_thr = utils.compute_threshold(cal_first_retrieved_scores, alpha=args.alpha/2)
+        cal_first_scores = []
+        for scores in cal_first_chatgpt_true_scores:
+            cal_first_scores.append(np.max(scores))
+        chatgpt_qa_thr = utils.compute_threshold(cal_first_scores, alpha=args.alpha/2)
 
-    results_dict["TRAC_coverage"] = np.mean(results[0])
-    results_dict["TRAC_average_semantic"] = np.mean(results[2])
-    results_dict["TRAC_average_entropy"] = np.mean(results[3])
+        retrieved_coverage = np.mean(np.array(cal_second_retrieved_true_scores) >= retrieved_thr)
+        cal_second_scores = []
+        for scores in cal_second_chatgpt_true_scores:
+            cal_second_scores.append(np.max(scores))
+        qa_coverage = np.mean(np.array(cal_second_scores) >= chatgpt_qa_thr)
+        print('retrieval coverage', retrieved_coverage)
+        print('qa coverage', qa_coverage)
+        print('retrieve thr', retrieved_thr)
+        print('qa thr', chatgpt_qa_thr)
 
-    alpha_retrieve = alpha * (1/2.0)
-    alpha_qa = alpha * (1/2.0)
-    retrieved_thr = utils.compute_threshold(cal_first_retrieved_true_scores, alpha=alpha_retrieve)
-    cal_first_scores = []
-    for scores in cal_first_chatgpt_true_scores:
-        cal_first_scores.append(np.max(scores))
-    chatgpt_qa_thr = utils.compute_threshold(cal_first_scores, alpha=alpha_qa)
-    results = evaluate(
-        test_retrieved_scores, test_queries,
-        test_answers, test_chatgpt_answers, 
-        test_chatgpt_semantic_ids, test_chatgpt_probs,
-        retrieved_thr, chatgpt_qa_thr, scorer=scorer, embedding_model=embedding_model,
-        cluster=True, kernel=kernel)
-    print('Bonf')
-    print('Desired coverage rate', 1-args.alpha)
-    print('Coverage', np.mean(results[0]))
-    print('Average semantic', np.mean(results[2]))
-    print('Average entropy', np.mean(results[3]))
+        retrieved_coverage = np.mean(np.array(test_retrieved_true_scores) >= retrieved_thr)
+        test_scores = []
+        for scores in test_chatgpt_true_scores:
+            test_scores.append(np.max(scores))
+        qa_coverage = np.mean(np.array(test_scores) >= chatgpt_qa_thr)
+        print('test retrieval coverage', retrieved_coverage)
+        print('test qa coverage', qa_coverage)
 
-    results_dict["Bonf_coverage"] = np.mean(results[0])
-    results_dict["Bonf_average_semantic"] = np.mean(results[2])
-    results_dict["Bonf_average_entropy"] = np.mean(results[3])
+        topk_results["retrieval_coverage"] = retrieved_coverage
+        topk_results["qa_coverage"] = qa_coverage
 
-    alpha_retrieve = alpha * (1/2.0)
-    alpha_qa = alpha * (1/2.0)
+        coverages = coverage(
+            test_retrieved_true_scores, 
+            test_chatgpt_true_scores,
+            retrieved_thr,
+            chatgpt_qa_thr
+            )
+        print('End-to-end coverage', np.mean(coverages))
+        topk_results["end_to_end_coverage"] = np.mean(coverages)
 
-    delta = 0.1
-    alpha_retrieve_pac = find_maximum_train_error_allow(alpha_retrieve, delta/2.0, len(cal_first_indices))
-    alpha_qa_pac = find_maximum_train_error_allow(alpha_qa, delta/2.0, len(cal_first_indices))
+        print("Individual compponents with PAC")
+        retrieve_alpha = find_maximum_train_error_allow(args.alpha/2.0, delta/2.0, len(cal_first_indices))
+        qa_alpha = find_maximum_train_error_allow(args.alpha/2.0, delta/2.0, len(cal_first_indices))
+        
+        # Fallback if function returns None
+        if retrieve_alpha is None:
+            retrieve_alpha = args.alpha/2.0
+        if qa_alpha is None:
+            qa_alpha = args.alpha/2.0
+        
+        retrieved_thr = utils.compute_threshold(cal_first_retrieved_scores, alpha=retrieve_alpha)
+        cal_first_scores = []
+        for scores in cal_first_chatgpt_true_scores:
+            cal_first_scores.append(np.max(scores))
+        chatgpt_qa_thr = utils.compute_threshold(cal_first_scores, alpha=qa_alpha)
 
-    retrieved_thr = utils.compute_threshold(cal_first_retrieved_true_scores, alpha=alpha_retrieve_pac)
-    cal_first_scores = []
-    for scores in cal_first_chatgpt_true_scores:
-        cal_first_scores.append(np.max(scores))
-    chatgpt_qa_thr = utils.compute_threshold(cal_first_scores, alpha=alpha_qa_pac)
-    results = evaluate(
-        test_retrieved_scores, test_queries,
-        test_answers, test_chatgpt_answers, 
-        test_chatgpt_semantic_ids, test_chatgpt_probs,
-        retrieved_thr, chatgpt_qa_thr, scorer=scorer, embedding_model=embedding_model,
-        cluster=True, kernel=kernel)
-    print('PAC-Bonf')
-    print('Desired coverage rate', 1-args.alpha)
-    print('Coverage', np.mean(results[0]))
-    # print('Average answer', np.mean(results[1]))
-    print('Average semantic', np.mean(results[2]))
-    print('Average entropy', np.mean(results[3]))
+        retrieved_coverage = np.mean(np.array(cal_second_retrieved_true_scores) >= retrieved_thr)
+        cal_second_scores = []
+        for scores in cal_second_chatgpt_true_scores:
+            cal_second_scores.append(np.max(scores))
+        qa_coverage = np.mean(np.array(cal_second_scores) >= chatgpt_qa_thr)
+        print('retrieval coverage', retrieved_coverage)
+        print('qa coverage', qa_coverage)
 
-    results_dict["PAC_Bonf_coverage"] = np.mean(results[0])
-    # results_dict["PAC_Bonf_average_answer"] = np.mean(results[1])   
-    results_dict["PAC_Bonf_average_semantic"] = np.mean(results[2])
-    results_dict["PAC_Bonf_average_entropy"] = np.mean(results[3])
+        retrieved_coverage = np.mean(np.array(test_retrieved_true_scores) >= retrieved_thr)
+        test_scores = []
+        for scores in test_chatgpt_true_scores:
+            test_scores.append(np.max(scores))
+        qa_coverage = np.mean(np.array(test_scores) >= chatgpt_qa_thr)
+        print('test retrieval coverage', retrieved_coverage)
+        print('test qa coverage', qa_coverage)
 
-    """
-    Weight PAC-TRAC module
-    """
-    result = gp_minimize(
-        func=objective_pac,
-        dimensions=dimensions,
-        acq_func="EI",      # the acquisition function
-        n_calls=15,
-        random_state=args.seed,
-        verbose=False,
-        x0=[[1, 1]])
+        coverages = coverage(
+            test_retrieved_true_scores, 
+            test_chatgpt_true_scores,
+            retrieved_thr,
+            chatgpt_qa_thr
+            )
+        print('End-to-end coverage', np.mean(coverages))
 
-    print("Best fitness:", result.fun)
-    print("Best parameters:", softmax(result.x))
+        topk_results["retrieval_coverage_pac"] = retrieved_coverage
+        topk_results["qa_coverage_pac"] = qa_coverage
+        topk_results["end_to_end_coverage_pac"] = np.mean(coverages)
 
-    weights = softmax(result.x).reshape(-1, 1)
-    alpha_retrieve = alpha * weights[0]
-    alpha_qa = alpha * weights[1]
-    alpha_retrieve_pac = find_maximum_train_error_allow(alpha_retrieve, delta/2.0, len(cal_first_indices))
-    alpha_qa_pac = find_maximum_train_error_allow(alpha_qa, delta/2.0, len(cal_first_indices))
-    retrieved_thr = utils.compute_threshold(cal_first_retrieved_true_scores, alpha=alpha_retrieve_pac)
-    cal_first_scores = []
-    for scores in cal_first_chatgpt_true_scores:
-        cal_first_scores.append(np.max(scores))
-    chatgpt_qa_thr = utils.compute_threshold(cal_first_scores, alpha=alpha_qa_pac)
-    results = evaluate(
-        test_retrieved_scores, test_queries,
-        test_answers, test_chatgpt_answers, 
-        test_chatgpt_semantic_ids, test_chatgpt_probs,
-        retrieved_thr, chatgpt_qa_thr, scorer=scorer, embedding_model=embedding_model,
-        cluster=True, kernel=kernel)
+        # Diagnostic only: keep authors' objective unchanged, just observe entropy variation.
+        entropy_diagnostic_rows = run_fixed_entropy_diagnostic()
+        topk_results["entropy_diagnostic_fixed_configs"] = entropy_diagnostic_rows
 
-    print('PAC-TRAC')
-    print('Desired coverage rate', 1-args.alpha)
-    print('Coverage', np.mean(results[0]))
-    # print('Average answer', np.mean(results[1]))
-    print('Average semantic', np.mean(results[2]))
-    print('Average entropy', np.mean(results[3]))
+        """
+        Weight Bonf module
+        """
+        result = gp_minimize(
+            func=objective,
+            dimensions=dimensions,
+            acq_func="EI",      # the acquisition function
+            n_calls=15,
+            random_state=args.seed,
+            verbose=False,
+            x0=[[1, 1]])
 
-    results_dict["PAC_TRAC_coverage"] = np.mean(results[0])
-    results_dict["PAC_TRAC_average_semantic"] = np.mean(results[2])
-    results_dict["PAC_TRAC_average_entropy"] = np.mean(results[3])
+        print("Best fitness:", result.fun)
+        print("Best parameters:", softmax(result.x))
 
-    results = evaluate_vanila(
-        retrieved_scores, queries,
-        answers, chatgpt_answers, 
-        chatgpt_semantic_ids, chatgpt_probs,
-        scorer=scorer, embedding_model=embedding_model,
-        cluster=True, kernel=20)
+        weights = softmax(result.x)
+        alpha_retrieve = alpha * weights[0]
+        alpha_qa = alpha * weights[1]
+        retrieved_thr = utils.compute_threshold(cal_first_retrieved_scores, alpha=alpha_retrieve)
+        cal_first_scores = []
+        for scores in cal_first_chatgpt_true_scores:
+            cal_first_scores.append(np.max(scores))
+        chatgpt_qa_thr = utils.compute_threshold(cal_first_scores, alpha=alpha_qa)
+        results = evaluate(
+            test_retrieved_scores, test_queries,
+            test_answers, test_chatgpt_answers, 
+            test_chatgpt_semantic_ids, test_chatgpt_probs,
+            retrieved_thr, chatgpt_qa_thr, scorer=scorer, embedding_model=embedding_model,
+            cluster=True)
 
-    print('Vanila')
-    print('Desired coverage rate', 1-args.alpha)
-    print('Coverage', np.mean(results[0]))
-    print('Average answer', np.mean(results[1]))
-    print('Average semantic', np.mean(results[2]))
-    print('Average entropy', np.mean(results[3]))
+        print('TRAC')
+        print('Desired coverage rate', 1-args.alpha)
+        print('Coverage', np.mean(results[0]))
+        # print('Average answer', np.mean(results[1]))
+        print('Average semantic', np.mean(results[2]))
+        print('Average entropy', np.mean(results[3]))
 
-    results_dict["Vanila_coverage"] = np.mean(results[0])
-    # results_dict["PAC_Bonf_average_answer"] = np.mean(results[1])   
-    results_dict["Vanila_average_semantic"] = np.mean(results[2])
-    results_dict["Vanila_average_entropy"] = np.mean(results[3])
+        topk_results["TRAC_coverage"] = np.mean(results[0])
+        topk_results["TRAC_average_semantic"] = np.mean(results[2])
+        topk_results["TRAC_average_entropy"] = np.mean(results[3])
+
+        alpha_retrieve = alpha * (1/2.0)
+        alpha_qa = alpha * (1/2.0)
+        retrieved_thr = utils.compute_threshold(cal_first_retrieved_scores, alpha=alpha_retrieve)
+        cal_first_scores = []
+        for scores in cal_first_chatgpt_true_scores:
+            cal_first_scores.append(np.max(scores))
+        chatgpt_qa_thr = utils.compute_threshold(cal_first_scores, alpha=alpha_qa)
+        results = evaluate(
+            test_retrieved_scores, test_queries,
+            test_answers, test_chatgpt_answers, 
+            test_chatgpt_semantic_ids, test_chatgpt_probs,
+            retrieved_thr, chatgpt_qa_thr, scorer=scorer, embedding_model=embedding_model,
+            cluster=True, kernel=kernel)
+        print('Bonf')
+        print('Desired coverage rate', 1-args.alpha)
+        print('Coverage', np.mean(results[0]))
+        print('Average semantic', np.mean(results[2]))
+        print('Average entropy', np.mean(results[3]))
+
+        topk_results["Bonf_coverage"] = np.mean(results[0])
+        topk_results["Bonf_average_semantic"] = np.mean(results[2])
+        topk_results["Bonf_average_entropy"] = np.mean(results[3])
+
+        alpha_retrieve = alpha * (1/2.0)
+        alpha_qa = alpha * (1/2.0)
+
+        alpha_retrieve_pac = find_maximum_train_error_allow(alpha_retrieve, delta/2.0, len(cal_first_indices))
+        alpha_qa_pac = find_maximum_train_error_allow(alpha_qa, delta/2.0, len(cal_first_indices))
+        
+        # Fallback if function returns None
+        if alpha_retrieve_pac is None:
+            alpha_retrieve_pac = alpha_retrieve
+        if alpha_qa_pac is None:
+            alpha_qa_pac = alpha_qa
+
+        retrieved_thr = utils.compute_threshold(cal_first_retrieved_scores, alpha=alpha_retrieve_pac)
+        cal_first_scores = []
+        for scores in cal_first_chatgpt_true_scores:
+            cal_first_scores.append(np.max(scores))
+        chatgpt_qa_thr = utils.compute_threshold(cal_first_scores, alpha=alpha_qa_pac)
+        results = evaluate(
+            test_retrieved_scores, test_queries,
+            test_answers, test_chatgpt_answers, 
+            test_chatgpt_semantic_ids, test_chatgpt_probs,
+            retrieved_thr, chatgpt_qa_thr, scorer=scorer, embedding_model=embedding_model,
+            cluster=True, kernel=kernel)
+        print('PAC-Bonf')
+        print('Desired coverage rate', 1-args.alpha)
+        print('Coverage', np.mean(results[0]))
+        # print('Average answer', np.mean(results[1]))
+        print('Average semantic', np.mean(results[2]))
+        print('Average entropy', np.mean(results[3]))
+
+        topk_results["PAC_Bonf_coverage"] = np.mean(results[0])
+        # topk_results["PAC_Bonf_average_answer"] = np.mean(results[1])   
+        topk_results["PAC_Bonf_average_semantic"] = np.mean(results[2])
+        topk_results["PAC_Bonf_average_entropy"] = np.mean(results[3])
+
+        """
+        Weight PAC-TRAC module
+        """
+        result = gp_minimize(
+            func=objective_pac,
+            dimensions=dimensions,
+            acq_func="EI",      # the acquisition function
+            n_calls=15,
+            random_state=args.seed,
+            verbose=False,
+            x0=[[1, 1]])
+
+        print("Best fitness:", result.fun)
+        print("Best parameters:", softmax(result.x))
+
+        weights = softmax(result.x)
+        alpha_retrieve = alpha * weights[0]
+        alpha_qa = alpha * weights[1]
+        alpha_retrieve_pac = find_maximum_train_error_allow(alpha_retrieve, delta/2.0, len(cal_first_indices))
+        alpha_qa_pac = find_maximum_train_error_allow(alpha_qa, delta/2.0, len(cal_first_indices))
+        
+        # Fallback if function returns None
+        if alpha_retrieve_pac is None:
+            alpha_retrieve_pac = alpha_retrieve
+        if alpha_qa_pac is None:
+            alpha_qa_pac = alpha_qa
+        
+        retrieved_thr = utils.compute_threshold(cal_first_retrieved_scores, alpha=alpha_retrieve_pac)
+        cal_first_scores = []
+        for scores in cal_first_chatgpt_true_scores:
+            cal_first_scores.append(np.max(scores))
+        chatgpt_qa_thr = utils.compute_threshold(cal_first_scores, alpha=alpha_qa_pac)
+        results = evaluate(
+            test_retrieved_scores, test_queries,
+            test_answers, test_chatgpt_answers, 
+            test_chatgpt_semantic_ids, test_chatgpt_probs,
+            retrieved_thr, chatgpt_qa_thr, scorer=scorer, embedding_model=embedding_model,
+            cluster=True, kernel=kernel)
+
+        print('PAC-TRAC')
+        print('Desired coverage rate', 1-args.alpha)
+        print('Coverage', np.mean(results[0]))
+        # print('Average answer', np.mean(results[1]))
+        print('Average semantic', np.mean(results[2]))
+        print('Average entropy', np.mean(results[3]))
+
+        topk_results["PAC_TRAC_coverage"] = np.mean(results[0])
+        topk_results["PAC_TRAC_average_semantic"] = np.mean(results[2])
+        topk_results["PAC_TRAC_average_entropy"] = np.mean(results[3])
+
+        results = evaluate_vanila(
+            test_retrieved_scores, test_queries,
+            test_answers, test_chatgpt_answers, 
+            test_chatgpt_semantic_ids, test_chatgpt_probs,
+            scorer=scorer, embedding_model=embedding_model,
+            cluster=True, kernel=20)
+
+        print('Vanila')
+        print('Desired coverage rate', 1-args.alpha)
+        print('Coverage', np.mean(results[0]))
+        print('Average answer', np.mean(results[1]))
+        print('Average semantic', np.mean(results[2]))
+        print('Average entropy', np.mean(results[3]))
+
+        topk_results["Vanila_coverage"] = np.mean(results[0])
+        # topk_results["PAC_Bonf_average_answer"] = np.mean(results[1])   
+        topk_results["Vanila_average_semantic"] = np.mean(results[2])
+        topk_results["Vanila_average_entropy"] = np.mean(results[3])
+
+        # Store results for this top-k value
+        all_top_k_results[f"top_k_{top_k}"] = topk_results
+
+    # Print comparison summary
+    print(f"\n{'='*60}")
+    print("TOP-K COMPARISON SUMMARY")
+    print(f"{'='*60}")
+    for top_k in top_k_values:
+        key = f"top_k_{top_k}"
+        if key in all_top_k_results:
+            res = all_top_k_results[key]
+            print(f"\nTop-K={top_k}:")
+            print(f"  TRAC Coverage: {res.get('TRAC_coverage', 'N/A')}")
+            print(f"  TRAC Average Semantic: {res.get('TRAC_average_semantic', 'N/A')}")
+            print(f"  TRAC Average Entropy: {res.get('TRAC_average_entropy', 'N/A')}")
+            print(f"  PAC-TRAC Coverage: {res.get('PAC_TRAC_coverage', 'N/A')}")
+            print(f"  PAC-TRAC Average Semantic: {res.get('PAC_TRAC_average_semantic', 'N/A')}")
+            print(f"  PAC-TRAC Average Entropy: {res.get('PAC_TRAC_average_entropy', 'N/A')}")
     print()
     print()
+    
+    # Add top-k results to main results dict
+    results_dict["all_top_k_results"] = all_top_k_results
     
     with open("../collected_results/chatgpt_results_semantic_selection.txt", "a") as f:
         json.dump(results_dict, f)

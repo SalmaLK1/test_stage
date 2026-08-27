@@ -215,7 +215,7 @@ def unique_items(answers):
     return unique_items, item_occurrences
 
 
-def get_semantic_prob(semantic_set_ids, repeat_times):
+def get_semantic_prob(semantic_set_ids, repeat_times): 
     # first compute all occurance
     occurance = 0
     for key in repeat_times.keys():
